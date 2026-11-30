@@ -393,6 +393,9 @@ describe('ServerNodeOps.create', () => {
 
     const result = await h.create({ parentNodeId: 'director' })
     if (!result.ok) throw new Error(result.error)
+    expect(h.ownership.ownerOf(result.id)).toMatchObject({
+      sourceNodeId: OPS_OPERATOR_SOURCE_ID, projectId: 'p1', contextParentNodeId: 'director'
+    })
     expect(h.workspace().projects[0].nodes.find(n => n.id === result.id)?.parentNodeId).toBe('director')
     expect(h.published).toContainEqual(expect.objectContaining({ id: result.id, parentNodeId: 'director' }))
     expect((await h.service.list()).find(n => n.id === result.id)).toMatchObject({

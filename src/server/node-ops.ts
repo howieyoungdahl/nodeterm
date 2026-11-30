@@ -1241,8 +1241,11 @@ export class ServerNodeOps {
             state.receipts[node.id] = [receipt]
             await journal.write(state)
           }
+          const contextParent = project.nodes.find((candidate) =>
+            candidate.id === input.parentNodeId && candidate.kind === 'terminal')
           this.deps.recordOwnership?.(node.id, { sourceNodeId: OPS_OPERATOR_SOURCE_ID, projectId: project.id,
-            ...(input.organization ? { assistantCreationId: reservation.id } : {}) })
+            ...(input.organization ? { assistantCreationId: reservation.id } : {}),
+            ...(contextParent ? { contextParentNodeId: contextParent.id } : {}) })
           if (!this.deps.recordOwnership || !this.deps.flushOwnership) return partial('ownership_persistence_unavailable')
           await this.deps.flushOwnership()
           project.nodes.push(node)

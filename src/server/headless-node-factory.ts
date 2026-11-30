@@ -143,6 +143,8 @@ export interface HeadlessNodeOwner {
   projectId: string
   /** Server-observed explicit opt-in at NEW creation. Never read from project content. */
   assistantCreationId?: string
+  /** Parent supplied to the authenticated operator at creation. Grants a context link only. */
+  contextParentNodeId?: string
 }
 
 export interface HeadlessNodeOwnership {
@@ -1724,10 +1726,19 @@ export class HeadlessNodeFactory {
           }
         }
       }
-      const unowned = this.unownedMutation(sourceNodeId, [from, ...targets])
+      const byId = new Map(source.project.nodes.map((node) => [node.id, node]))
+      const operatorChild = (id: string): boolean => {
+        if (from !== sourceNodeId || byId.get(id)?.kind !== 'terminal') return false
+        const owner = this.ownership.ownerOf(id)
+        return owner?.sourceNodeId === OPS_OPERATOR_SOURCE_ID && !!owner.assistantCreationId &&
+          owner.projectId === source.project.id && owner.contextParentNodeId === sourceNodeId
+      }
+      if (!this.ownsMutation(sourceNodeId, from) && !targets.every(operatorChild)) {
+        return this.ownershipRefusal('link', sourceNodeId, from)
+      }
+      const unowned = targets.find((id) => !this.ownsMutation(sourceNodeId, id) && !operatorChild(id))
       if (unowned) return this.ownershipRefusal('link', sourceNodeId, unowned)
 
-      const byId = new Map(source.project.nodes.map((node) => [node.id, node]))
       if (!byId.has(from)) {
         return { ok: false, error: `link: --from names no existing node (${from})` }
       }
