@@ -2,7 +2,7 @@ import { mkdtemp, writeFile, appendFile, rm, mkdir, symlink, unlink, realpath } 
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { OperatorConversationError, readOperatorConversation } from './operator-conversation'
+import { OperatorConversationError, readConversationSource, readOperatorConversation } from './operator-conversation'
 
 let dir = ''
 afterEach(async () => { if (dir) await rm(dir, { recursive: true, force: true }); dir = '' })
@@ -17,6 +17,19 @@ const claude = (type: string, content: unknown, more = {}) => ({ type, sessionId
 const codex = (type: string, payload: unknown, more = {}) => ({ type, payload, ...more })
 // Synthetic marker assembled at runtime; no key material is present in source fixtures.
 const keyMarker = (edge: 'BEGIN' | 'END', kind: string) => ['-----', edge, ' ', kind, ' PRIVATE KEY-----'].join('')
+
+it('resolves a Claude source by turn ID even when two messages share a timestamp', async () => {
+  const f = await fixture('claude', [
+    claude('user', 'Earlier text', { uuid: 'earlier-turn' }),
+    claude('user', 'Exact pane answer', { uuid: 'answer-turn' }),
+    claude('assistant', [{ type: 'text', text: 'Recorded' }])
+  ])
+  const ref = { at: '2026-09-30T10:00:00+00:00', turn: 'answer-turn' }
+  const source = await readConversationSource(f.file, f.target.sessionId, f.agent, ref, [])
+  expect(source.items.find(item => item.sequence === source.sourceSequence)?.text).toBe('Exact pane answer')
+  await expect(readConversationSource(f.file, 'different-session', f.agent, ref, []))
+    .rejects.toMatchObject({ code: 'session_mismatch' })
+})
 
 describe('readOperatorConversation', () => {
   it('keeps submitted message/tool distinctions, ordering, timestamps and provenance; excludes private records', async () => {

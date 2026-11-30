@@ -19,6 +19,8 @@ import { createOperatorConversationApi } from './operator-conversation-api'
 import { ServerPlatform } from './platform-server'
 import { Auth } from './auth'
 import { createHttpHandler } from './http'
+import { createTranscriptSourceReader } from './transcript-source'
+import { resolveCodexHomeRouting, SECOND_CODEX_HOME_SCOPE } from '../core/codex-home-routing'
 import { createExternalTaskBoard } from './external-task-board'
 import { attachWsServer } from './ws'
 import { describeTrustedNets } from './proxy-trust'
@@ -1030,6 +1032,12 @@ export async function startServer(
       rendererDir: config.rendererDir,
       trustProxy: config.trustProxy,
       downloadTickets,
+      transcriptSource: createTranscriptSourceReader({
+        claudeAccounts: () => (settingsStore.get().claudeAccounts ?? []).map(account => account.id),
+        codexHomes: () => [undefined, SECOND_CODEX_HOME_SCOPE, ...(settingsStore.get().codexAccounts ?? []).map(account => account.id)]
+          .map(account => resolveCodexHomeRouting(undefined, account).home),
+        secrets: [opsToken]
+      }),
       taskBoard: createExternalTaskBoard(config.dataDir, (id) => {
         const project = workspaceStore.persistedCanvases().find(p => p.id === id)
         return project ? new Set(project.nodes.filter(n => n.kind === 'terminal').map(n => n.id)) : null
