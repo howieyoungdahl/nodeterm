@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -115,7 +115,9 @@ function decodeCursor(cursor: string, target: OperatorSessionTarget): { id: stri
   } catch (e) { if (e instanceof OperatorConversationError) throw e; fail('invalid_cursor', 400) }
 }
 
-async function readSnapshot(filePath: string, target: OperatorSessionTarget, agentId: string, secrets: readonly string[]): Promise<Snapshot> {
+async function readSnapshot(filePath: string, sessionId: string, agentId: string, secrets: readonly string[],
+  source?: { at: string; turn: string }
+): Promise<Omit<Snapshot, 'target'> & { sourceSequences: number[] }> {
   if (agentId !== 'claude' && agentId !== 'codex') fail('unsupported_provider', 422)
   const canonicalPath = await requireCanonicalFile(filePath)
   let fd: fs.promises.FileHandle
@@ -125,6 +127,9 @@ async function readSnapshot(filePath: string, target: OperatorSessionTarget, age
     if (stat.size > MAX_FILE_BYTES) fail('transcript_too_large', 413)
     const digest = createHmac('sha256', cursorKey)
     const items: OperatorConversationItem[] = []
+    const sourceSequences: number[] = []
+    let codexTurnId: string | undefined
+    const sourceTime = source ? Date.parse(source.at) : undefined
     let outputBytes = 0
     let identity: string | undefined
     const decoder = new StringDecoder('utf8')
@@ -133,13 +138,31 @@ async function readSnapshot(filePath: string, target: OperatorSessionTarget, age
     let readBytes = 0
     const consume = (raw: string) => {
       if (!raw.trim()) return
-      const blocks = conversationBlocksFromValue(agentId, parseBoundedRecord(raw))
+      const record = parseBoundedRecord(raw) as any
+      const queued = source && agentId === 'claude' && record?.type === 'attachment' &&
+        record.attachment?.type === 'queued_command' && record.attachment.humanTurn === true &&
+        record.attachment.commandMode === 'prompt' && record.attachment.origin?.kind === 'human'
+      const blocks = conversationBlocksFromValue(agentId, queued
+        ? { ...record, type: 'user', message: { content: record.attachment.prompt } }
+        : record)
+      if (source && agentId === 'codex' && (record?.type === 'turn_context' || record?.type === 'event_msg') &&
+        typeof record.payload?.turn_id === 'string') codexTurnId = record.payload.turn_id
+      const origin = source && blocks.find(block => block.kind === 'user' && !block.identityOnly &&
+        block.timestamp && Date.parse(block.timestamp) === sourceTime)
+      let matchesSource = false
+      if (origin && source) {
+        const message = queued ? record.attachment : agentId === 'codex' ? record.payload : record.message
+        const turnId = record.uuid || message?.id || record.id || record.turn_id || codexTurnId ||
+          createHash('sha256').update(`${record.timestamp}\0${blocks.filter(block => block.kind === 'user').map(block => block.text).join('\n')}`).digest('hex').slice(0, 32)
+        matchesSource = turnId === source.turn
+      }
       for (const block of blocks) {
         if (block.sessionId) {
           if (identity && identity !== block.sessionId) fail('session_mismatch', 409)
           identity = block.sessionId
         }
         if (block.identityOnly || !block.text) continue
+        if (matchesSource && block === origin) sourceSequences.push(items.length)
         const text = redacted(block.text, secrets)
         outputBytes += Buffer.byteLength(text)
         if (outputBytes > MAX_SNAPSHOT_TEXT_BYTES) fail('transcript_too_large', 413)
@@ -183,8 +206,8 @@ async function readSnapshot(filePath: string, target: OperatorSessionTarget, age
     if (carry.length) consume(carry.join('').replace(/\r$/, ''))
     const after = await fd.stat()
     if (readBytes !== stat.size || after.dev !== stat.dev || after.ino !== stat.ino || after.size < stat.size) fail('transcript_changed', 409)
-    if (identity !== target.sessionId) fail('session_mismatch', 409)
-    return { target: { ...target }, agentId, path: canonicalPath, dev: stat.dev, ino: stat.ino, size: stat.size, digest: digest.digest('hex'), redactionKey: redactionKey(secrets), textBytes: outputBytes, items }
+    if (identity !== sessionId) fail('session_mismatch', 409)
+    return { agentId, path: canonicalPath, dev: stat.dev, ino: stat.ino, size: stat.size, digest: digest.digest('hex'), redactionKey: redactionKey(secrets), textBytes: outputBytes, items, sourceSequences }
   } finally { await fd.close() }
 }
 
@@ -239,7 +262,7 @@ export async function readOperatorConversation(
     if (!snapshot || targetKey(snapshot.target) !== targetKey(target) || snapshot.agentId !== agentId || snapshot.redactionKey !== redactionKey(secrets) || path.resolve(transcriptPath) !== snapshot.path) fail('invalid_cursor', 400)
     if (!(await prefixUnchanged(snapshot))) { dropSnapshot(id); fail('transcript_changed', 409) }
   } else {
-    snapshot = await readSnapshot(transcriptPath, target, agentId, secrets)
+    snapshot = { ...(await readSnapshot(transcriptPath, target.sessionId, agentId, secrets)), target: { ...target } }
     id = randomBytes(18).toString('base64url')
     while (snapshots.size && (snapshots.size >= MAX_SNAPSHOTS || cachedTextBytes + snapshot.textBytes > MAX_CACHED_TEXT_BYTES || cachedItems + snapshot.items.length > MAX_CACHED_ITEMS)) {
       dropSnapshot(snapshots.keys().next().value!)
@@ -258,6 +281,19 @@ export async function readOperatorConversation(
   }
   const next = index + items.length
   return { version: 1, target: { ...target }, items, nextCursor: next < snapshot.items.length ? encodeCursor(id, next, target) : null }
+}
+
+/** Read the submitted conversation around a source turn without resuming the session. */
+export async function readConversationSource(
+  transcriptPath: string, sessionId: string, agentId: string, source: { at: string; turn: string }, secrets: readonly string[]
+): Promise<{ sourceSequence: number; items: OperatorConversationItem[] }> {
+  const snapshot = await readSnapshot(transcriptPath, sessionId, agentId, secrets, source)
+  if (snapshot.sourceSequences.length !== 1) fail(snapshot.sourceSequences.length ? 'ambiguous_source_turn' : 'source_turn_unavailable', snapshot.sourceSequences.length ? 409 : 404)
+  const sourceSequence = snapshot.sourceSequences[0]
+  const items = snapshot.items.filter((item) => item.kind === 'user' || item.kind === 'agent')
+  const index = items.findIndex(item => item.sequence === sourceSequence)
+  if (index < 0) fail('source_turn_unavailable', 404)
+  return { sourceSequence, items: items.slice(Math.max(0, index - 4), index + 5) }
 }
 
 const PAGE_LIMIT = 200

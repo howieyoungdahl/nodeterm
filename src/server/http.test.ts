@@ -14,6 +14,7 @@ import {
 } from './http'
 import { parseTrustedNets } from './proxy-trust'
 import { createOpsApiHandler } from './ops-api'
+import { createTranscriptSourceReader } from './transcript-source'
 
 let dir: string, rendererDir: string, server: http.Server, base: string, auth: Auth
 
@@ -30,6 +31,7 @@ beforeEach(async () => {
   server = http.createServer(createHttpHandler({
     auth,
     rendererDir,
+    transcriptSource: createTranscriptSourceReader({ codexHomes: () => [dir], claudeAccounts: () => [], secrets: [] }),
     opsApi: createOpsApiHandler({
       token: 'http-test-ops-token',
       nodes: async () => [],
@@ -83,6 +85,39 @@ it('requires the browser session for the optional task board feed', async () => 
   expect(response.status).toBe(200)
   expect(await response.json()).toEqual({board:null})
   expect(response.headers.get('cache-control')).toContain('no-store')
+})
+
+it('opens an archived source turn after login and excludes unrelated transcript records', async () => {
+  const session = '568b470c-9fc9-4969-a6bd-b96b2ad898e3'
+  const at = '2026-11-30T19:00:00.527Z'
+  const turn = 'source-turn-uuid'
+  const archives = path.join(dir, 'archived_sessions')
+  fs.mkdirSync(archives)
+  fs.writeFileSync(path.join(archives, `rollout-2026-11-30T18-50-00-${session}.jsonl`), [
+    { type: 'session_meta', payload: { id: session } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: turn } },
+    { type: 'response_item', timestamp: at, payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'D-1111 yes <proof>' }] } },
+    { type: 'response_item', payload: { type: 'function_call_output', output: 'private tool output' } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Recorded' }] } }
+  ].map(record => JSON.stringify(record)).join('\n'))
+  const source = '/transcript-source?' + new URLSearchParams({ provider: 'codex', session, turn, at })
+  auth.setPassword('fixture-source-password')
+  const unauthenticated = await fetch(base + source, { headers: { accept: 'text/html' }, redirect: 'manual' })
+  const login = unauthenticated.headers.get('location')!
+  expect(unauthenticated.status).toBe(302)
+  expect(new URL(login, base).searchParams.get('next')).toBe(source)
+  const loggedIn = await fetch(base + '/auth/login', { method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ password: 'fixture-source-password', next: source }) })
+  expect(loggedIn.headers.get('location')).toBe(source)
+  const headers = { cookie: loggedIn.headers.get('set-cookie')!.split(';')[0] }
+  const opened = await fetch(base + source, { headers })
+  expect(opened.status).toBe(200)
+  expect(opened.headers.get('cache-control')).toContain('no-store')
+  const body = await opened.text()
+  expect(body).toContain('D-1111 yes &lt;proof&gt;')
+  expect(body).toContain('Recorded')
+  expect(body).not.toContain('private tool output')
+  expect((await fetch(base + source.replace(turn, 'wrong-turn'), { headers })).status).toBe(404)
 })
 
 describe('http layer', () => {

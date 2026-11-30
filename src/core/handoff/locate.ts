@@ -14,11 +14,14 @@ export function locateClaude(sessionId: string, accountId?: string): Promise<str
 }
 
 // codex: ~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<sessionId>.jsonl — walk the tree and
-// match a .jsonl filename containing the sessionId. Managed accounts are Claude-only, so the
-// codex/gemini locators ignore accountId (present only to satisfy the shared Locator type).
+// match the exact session suffix. The account-independent context-link caller still uses the
+// system home. Callers with trusted account homes can search those explicitly.
 export async function locateCodex(sessionId: string): Promise<string | undefined> {
-  const root = path.join(os.homedir(), '.codex', 'sessions')
-  const stack = [root]
+  return locateCodexInHome(sessionId, path.join(os.homedir(), '.codex'))
+}
+
+export async function locateCodexInHome(sessionId: string, home: string): Promise<string | undefined> {
+  const stack = [path.join(home, 'archived_sessions'), path.join(home, 'sessions')]
   while (stack.length) {
     const dir = stack.pop() as string
     let entries: fs.Dirent[]
@@ -30,7 +33,7 @@ export async function locateCodex(sessionId: string): Promise<string | undefined
     for (const e of entries) {
       const p = path.join(dir, e.name)
       if (e.isDirectory()) stack.push(p)
-      else if (e.isFile() && e.name.endsWith('.jsonl') && e.name.includes(sessionId)) return p
+      else if (e.isFile() && e.name.startsWith('rollout-') && e.name.endsWith(`-${sessionId}.jsonl`)) return p
     }
   }
   return undefined

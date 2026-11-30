@@ -578,6 +578,13 @@ backends do not receive this live foreground observation.
 
 ### Context Link
 
+An authenticated browser can open a submitted conversation excerpt with
+`/transcript-source?provider=claude|codex&session=<uuid>&turn=<turn-id>&at=<iso-time>`.
+Use the persisted session and source turn rather than a live pane identifier. The server
+locates the original transcript in its configured provider homes and confirms the session,
+turn and timestamp. A saved transcript can be read after its pane closes. The page excludes
+tool traces and uses the normal NodeTerm sign-in and transcript redaction.
+
 Context Link works in the Server Edition. The feature itself lives entirely in core
 (`src/core/context-link.ts`) and writes everything under `dataDir`; what it needs from a
 shell is the **link map** — who is linked to whom.

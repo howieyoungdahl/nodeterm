@@ -12,6 +12,8 @@ import { proxyAuthAllowed, type TrustProxyConfig } from './proxy-trust'
 import { handleDownload } from './download'
 import type { DownloadTickets } from '../core/download-tickets'
 import type { ExternalTaskBoard } from '../shared/external-task-board'
+import { OperatorConversationError } from '../core/operator-conversation'
+import { transcriptSourceRef, type TranscriptSourceReader } from './transcript-source'
 
 export const SESSION_COOKIE = 'nt_session'
 
@@ -58,6 +60,7 @@ export interface HttpHandlerOpts {
   /** Dedicated bearer-authenticated loopback management plane. It owns all `/opsapi/*` auth. */
   opsApi?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>
   taskBoard?: (projectId: string) => Promise<ExternalTaskBoard | null>
+  transcriptSource?: TranscriptSourceReader
 }
 
 /** Parse the `nt_session=` value out of a Cookie header. Exported for the WS upgrade (Task 5). */
@@ -159,9 +162,34 @@ const H1_STYLE = 'margin:0 0 4px;font-size:18px;font-weight:600'
 const SUB_STYLE = 'margin:0 0 16px;font-size:13px;color:#9aa0a6'
 const ERR_STYLE = 'margin:0 0 12px;font-size:13px;color:#f26d6d'
 
-function loginPage(hasError: boolean): string {
+function sourceReturnPath(next: string | null): string | null {
+  if (!next?.startsWith('/transcript-source?') || next.length > 600) return null
+  const url = new URL(next, 'http://x')
+  return transcriptSourceRef(url) && !url.hash ? `${url.pathname}${url.search}` : null
+}
+
+function loginPage(hasError: boolean, next: string | null): string {
   const errLine = hasError ? `<p style="${ERR_STYLE}">Wrong password. Try again.</p>` : ''
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in — nodeterm</title></head><body style="${PAGE_STYLE}"><form method="post" action="/auth/login" style="${CARD_STYLE}"><h1 style="${H1_STYLE}">nodeterm</h1><p style="${SUB_STYLE}">Sign in to continue</p>${errLine}<input style="${INPUT_STYLE}" type="password" name="password" placeholder="Password" autofocus autocomplete="current-password"><button style="${BUTTON_STYLE}" type="submit">Sign in</button></form></body></html>`
+  const returnTo = next ? `<input type="hidden" name="next" value="${esc(next)}">` : ''
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in — nodeterm</title></head><body style="${PAGE_STYLE}"><form method="post" action="/auth/login" style="${CARD_STYLE}"><h1 style="${H1_STYLE}">nodeterm</h1><p style="${SUB_STYLE}">Sign in to continue</p>${errLine}${returnTo}<input style="${INPUT_STYLE}" type="password" name="password" placeholder="Password" autofocus autocomplete="current-password"><button style="${BUTTON_STYLE}" type="submit">Sign in</button></form></body></html>`
+}
+
+async function serveTranscriptSource(res: http.ServerResponse, url: URL, readSource: TranscriptSourceReader): Promise<void> {
+  res.setHeader('Cache-Control', 'private, no-store')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  const ref = transcriptSourceRef(url)
+  if (!ref) { sendJson(res, 400, { error: 'invalid_source' }); return }
+  try {
+    const result = await readSource(ref)
+    const entries = result.items.map(item => {
+      const label = item.sequence === result.sourceSequence ? 'Source turn' : item.kind === 'user' ? 'User' : 'Assistant'
+      return `<article><h2>${label}</h2><p><time>${esc(item.timestamp ?? '')}</time></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(item.text)}</pre></article>`
+    }).join('')
+    sendPage(res, 200, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Source conversation</title></head><body><main style="margin:2rem auto;max-width:50rem;padding:0 1rem;font-family:system-ui"><h1>Source conversation</h1>${entries}</main></body></html>`)
+  } catch (error) {
+    if (!(error instanceof OperatorConversationError)) throw error
+    sendPage(res, error.status, '<!doctype html><title>Source unavailable</title><p>The source turn could not be opened.</p>')
+  }
 }
 
 function setupNeedsTokenPage(): string {
@@ -377,7 +405,7 @@ async function serveStatic(
 export function createHttpHandler(
   opts: HttpHandlerOpts
 ): (req: http.IncomingMessage, res: http.ServerResponse) => void {
-  const { auth, rendererDir, trustProxy, downloadTickets, opsApi, taskBoard } = opts
+  const { auth, rendererDir, trustProxy, downloadTickets, opsApi, taskBoard, transcriptSource } = opts
 
   return function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
     void handle(req, res).catch(() => {
@@ -432,7 +460,7 @@ export function createHttpHandler(
         redirect(res, 302, '/setup')
         return
       }
-      sendPage(res, 200, loginPage(url.searchParams.has('error')))
+      sendPage(res, 200, loginPage(url.searchParams.has('error'), sourceReturnPath(url.searchParams.get('next'))))
       return
     }
 
@@ -476,15 +504,16 @@ export function createHttpHandler(
         return
       }
       const password = form.get('password') || ''
+      const next = sourceReturnPath(form.get('next'))
       if (auth.verifyPassword(password)) {
         auth.recordLoginSuccess()
         const session = auth.createSession()
         setSessionCookie(req, res, session)
-        redirect(res, 303, '/')
+        redirect(res, 303, next ?? '/')
         return
       }
       auth.recordLoginFailure()
-      redirect(res, 303, '/login?error=1')
+      redirect(res, 303, `/login?error=1${next ? `&next=${encodeURIComponent(next)}` : ''}`)
       return
     }
 
@@ -498,12 +527,19 @@ export function createHttpHandler(
 
     const token = sessionTokenFromCookie(req.headers['cookie'])
     if (!proxyAuthed && !auth.validateSession(token)) {
-      if (isHtmlNavigation(req)) redirect(res, 302, '/login')
+      if (isHtmlNavigation(req)) {
+        const next = transcriptSource && method === 'GET' ? sourceReturnPath(`${pathname}${url.search}`) : null
+        redirect(res, 302, next ? `/login?next=${encodeURIComponent(next)}` : '/login')
+      }
       else sendJson(res, 401, { error: 'unauthorized' })
       return
     }
 
     // Authenticated: an Explorer download redeems its one-shot ticket here (see download.ts).
+    if (pathname === '/transcript-source' && method === 'GET' && transcriptSource) {
+      await serveTranscriptSource(res, url, transcriptSource)
+      return
+    }
     if (pathname === '/task-board' && method === 'GET') {
       res.setHeader('Cache-Control','private, no-store')
       const board = await taskBoard?.(url.searchParams.get('project') ?? '')
