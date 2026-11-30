@@ -101,7 +101,8 @@ function validRecord(value: unknown): OwnerRecord | null {
     return null
   if (r.assistantCreationId !== undefined && !validId(r.assistantCreationId)) return null
   return { sourceNodeId: r.sourceNodeId, projectId: r.projectId, recordedAt,
-    ...(r.assistantCreationId ? { assistantCreationId: r.assistantCreationId } : {}) }
+    ...(r.assistantCreationId ? { assistantCreationId: r.assistantCreationId } : {}),
+    ...(validId(r.contextParentNodeId) ? { contextParentNodeId: r.contextParentNodeId } : {}) }
 }
 
 /**
@@ -193,6 +194,7 @@ export function createPersistentHeadlessNodeOwnership(
         sourceNodeId: owner.sourceNodeId,
         projectId: owner.projectId,
         ...(validId(owner.assistantCreationId) ? { assistantCreationId: owner.assistantCreationId } : {}),
+        ...(validId(owner.contextParentNodeId) ? { contextParentNodeId: owner.contextParentNodeId } : {}),
         recordedAt: now()
       })
       scheduleWrite()

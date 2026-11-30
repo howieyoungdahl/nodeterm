@@ -37,11 +37,15 @@ describe('persistent headless node ownership — the restart contract', () => {
   it('a grant recorded before a restart is still answered by a store built on the same file', async () => {
     const before = createPersistentHeadlessNodeOwnership(file)
     before.record('n-child', owner)
+    const contextOwner = { sourceNodeId: 'ops-operator', projectId: owner.projectId,
+      assistantCreationId: 'receipt-id', contextParentNodeId: 'n-director' }
+    before.record('n-operator-child', contextOwner)
     await before.flush()
 
     // A second store IS the restart: fresh process state, same bytes.
     const after = createPersistentHeadlessNodeOwnership(file)
     expect(after.ownerOf('n-child')).toMatchObject(owner)
+    expect(after.ownerOf('n-operator-child')).toMatchObject(contextOwner)
   })
 
   it('forget and clear are persisted, not just forgotten in memory', async () => {

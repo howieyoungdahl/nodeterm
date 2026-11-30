@@ -1341,6 +1341,33 @@ describe('HeadlessNodeFactory', () => {
     expect(publishedProjects).toEqual([])
   })
 
+  it('lets a verified parent link its operator-launched child without granting canvas control', async () => {
+    const workspace = await store.load({ sideline: false })
+    const child = terminal('term-operator-child', 'Operator child', 'codex', 900)
+    child.parentNodeId = 'term-source'
+    workspace.projects[0].nodes.push(child)
+    await store.save(workspace)
+    const owner = { sourceNodeId: OPS_OPERATOR_SOURCE_ID, projectId: 'project-1', assistantCreationId: 'creation-receipt' }
+    ownership.record(child.id, owner)
+
+    await expect(factory.link('term-source', { to: child.id }, true)).resolves.toMatchObject({ ok: false })
+    const attestedOwner = { ...owner, contextParentNodeId: 'term-source' }
+    ownership.record(child.id, attestedOwner)
+    await expect(factory.link('term-source', { to: child.id }, false)).resolves.toMatchObject({ ok: false })
+    await expect(factory.link('term-upstream', { from: 'term-source', to: child.id }, true)).resolves.toMatchObject({ ok: false })
+    await expect(factory.link('term-source', { to: `${child.id},term-upstream` }, true)).resolves.toMatchObject({ ok: false })
+    expect((await store.load({ sideline: false })).projects[0].bridges).toEqual([])
+
+    await expect(factory.link('term-source', { to: child.id }, true)).resolves.toMatchObject({
+      ok: true, result: { from: 'term-source', linked: [child.id] }
+    })
+    expect((await store.load({ sideline: false })).projects[0].bridges).toEqual([
+      expect.objectContaining({ source: 'term-source', target: child.id })
+    ])
+    expect(factory.ownsSpawn('term-source', child.id)).toBe(false)
+    await expect(factory.rename('term-source', { node: child.id, title: 'Renamed' })).resolves.toMatchObject({ ok: false })
+  })
+
   it('links two arbitrary existing nodes in the caller project', async () => {
     const workspace = await store.load({ sideline: false })
     workspace.projects[0].nodes.push(terminal('term-third', 'Third', 'gemini', 900))

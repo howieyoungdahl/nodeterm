@@ -294,6 +294,9 @@ The v1 contract is deliberately narrow:
   and the current-run creator `ownerSession`. Terminal pane state is `alive`, `dead`, or `unknown`;
   non-terminal cards say `none`. Agent state is normalized to `working`, `idle`, or `blocked` when
   the hook mirror knows it. Cards created with a launch parent also include `parentNodeId`.
+  When an authenticated create names a terminal parent, the server records that relationship in its
+  private ledger. That parent can use `link --to <child>` once both terminals run context-capable
+  agents. Operator ownership of the child still governs all other canvas controls.
 - `POST /opsapi/sweep` requires `{ "dryRun": true|false }` and accepts an optional
   `"force": true|false` (default `false`); no other key is allowed. It returns
   `{dryRun, affectedIds, scanned}`, plus `refused` when the mass-sweep guard blocked the pass. It

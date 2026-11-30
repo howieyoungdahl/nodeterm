@@ -45,6 +45,7 @@ const canDriveTmux = hasTmux && !socketRefusal
 describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () => {
   let dataDir = ''
   let projectDir = ''
+  let serverPort: number
   let close: (() => Promise<void>) | undefined
   const createdIds = new Set<string>()
 
@@ -100,6 +101,7 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
       headless: false
     })
     close = server.close
+    serverPort = server.port
   }, 30_000)
 
   afterAll(async () => {
@@ -161,5 +163,34 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
       result: { id: expect.stringMatching(/^term-/) }
     })
     createdIds.add((terminal.reply.result as { id: string }).id)
+  })
+
+  it('links an operator-launched child after its agent checks in', async () => {
+    const key = 'operator-context-link-fixture'
+    const response = await fetch(`http://127.0.0.1:${serverPort}/opsapi/nodes`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fs.readFileSync(path.join(dataDir, 'ops-token'), 'utf8').trim()}`,
+        'content-type': 'application/json' },
+      body: JSON.stringify({ projectId: 'spawn-project', parentNodeId: 'source', idempotencyKey: key,
+        organization: { projectId: 'spawn-project', owner: 'Fixture', workstream: 'test', functionalRole: 'director' },
+        creation: { version: 1, taskId: 'fixture-context-link', creationId: key, declaredOwner: 'Fixture' } })
+    })
+    const child = (await response.json()) as { id: string }
+    expect(response.ok).toBe(true)
+    createdIds.add(child.id)
+    const link = () => control('link', { to: child.id })
+    expect((await link()).reply.error).toContain('not linkable')
+
+    const checkIn = await fetch(`http://127.0.0.1:${hookServer.getPort()}/hook/claude`, {
+      method: 'POST',
+      headers: { 'X-Nodeterm-Hook-Token': hookServer.getToken(),
+        'X-Nodeterm-Node-Token': nodeAuthToken(hookServer.nodeAuthSecretOrNull()!, child.id),
+        'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ nodeId: child.id, payload: JSON.stringify({ hook_event_name: 'Stop',
+        session_id: '2d720929-3513-487a-8333-3f760845eeb9', is_interrupt: false }) })
+    })
+    expect(checkIn.status).toBe(204)
+    expect((await link()).reply).toMatchObject({ ok: true, result: { from: 'source', linked: [child.id] } })
+    expect((await control('rename', { node: child.id, title: 'Unpermitted' })).reply.error).toContain('rename-not-owner')
   })
 })
