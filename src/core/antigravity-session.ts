@@ -1,6 +1,7 @@
 import { readdir, readFile, readlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { AntigravityPane, AntigravityTurn } from '../shared/types'
+import { geminiWindowFor } from './model-window'
 
 // Antigravity (`agy`) posts no hooks to nodeterm, so a card running it used to know only that the
 // CLI was in the foreground and said RUNNING for as long as it stayed open. The CLI does keep two
@@ -12,7 +13,13 @@ import type { AntigravityPane, AntigravityTurn } from '../shared/types'
 //     descriptors embedded in agy 1.5.21 (USER_INPUT=14, PLANNER_RESPONSE=15; PENDING=1,
 //     RUNNING=2, DONE=3, CANCELED=6, ERROR=7, GENERATING=8, WAITING=9, QUEUED=11,
 //     INTERRUPTED=12). Each `gen_metadata` row records the model id of one generation in field
-//     3 → 28 (for example `gemini-4-neon-xhigh`).
+//     3 → 28 (for example `gemini-4-neon-xhigh`) and the request's token counts in field 1 → 4:
+//     2 = uncached input and 5 = cached input. Matched against `agy -p --output-format json`
+//     on 2026-12-01: a one-turn conversation's row held 2=17561, 3=1453 (output), 9=1386
+//     (thinking), exactly the CLI's reported input/output/thinking; the next turn's 2=19203 was
+//     the first prompt plus its reply. In long conversations most of the prompt moves to 5, so
+//     2 + 5 is the prompt the model last read: the context in use. agy states no window, so the
+//     Gemini family rule in model-window.ts supplies it (1,048,576 for Neon).
 // Anything unreadable yields no turn and no model, and the card falls back to the plain
 // foreground fact. Nothing here writes to Antigravity's files.
 
@@ -51,6 +58,27 @@ function varint(b: Uint8Array, at: number): [number, number] {
   throw new Error('truncated varint')
 }
 
+/** The value of the first varint `field` in one protobuf message, or null. */
+function intField(b: Uint8Array, field: number): number | null {
+  let i = 0
+  while (i < b.length) {
+    const [key, next] = varint(b, i)
+    i = next
+    const wire = key % 8
+    if (wire === 0) {
+      const [value, after] = varint(b, i)
+      if (Math.floor(key / 8) === field) return value
+      i = after
+    } else if (wire === 1) i += 8
+    else if (wire === 5) i += 4
+    else if (wire === 2) {
+      const [len, start] = varint(b, i)
+      i = start + len
+    } else return null
+  }
+  return null
+}
+
 /** The bytes of the first length-delimited `field` in one protobuf message, or null. */
 function lengthField(b: Uint8Array, field: number): Uint8Array | null {
   let i = 0
@@ -78,6 +106,20 @@ export function modelFromGenMetadata(blob: Uint8Array): string | null {
     const model = config && lengthField(config, 28)
     const id = model ? new TextDecoder('utf-8', { fatal: true }).decode(model) : ''
     return /^[a-z0-9][a-z0-9.-]{0,79}$/.test(id) ? id : null
+  } catch {
+    return null
+  }
+}
+
+/** The prompt the newest generation read (field 1 → 4: uncached 2 + cached 5), or null. */
+export function contextFromGenMetadata(blob: Uint8Array): number | null {
+  try {
+    const request = lengthField(blob, 1)
+    const usage = request && lengthField(request, 4)
+    if (!usage) return null
+    const input = intField(usage, 2)
+    if (input === null) return null
+    return input + (intField(usage, 5) ?? 0)
   } catch {
     return null
   }
@@ -136,7 +178,7 @@ function loadSqlite(): Promise<SqliteModule | null> {
 }
 
 /** Read one conversation file without writing to it. */
-export async function readConversation(path: string): Promise<Pick<AntigravityPane, 'turn' | 'model'>> {
+export async function readConversation(path: string): Promise<Pick<AntigravityPane, 'turn' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
   const mod = await loadSqlite()
   if (!mod) return {}
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined
@@ -149,9 +191,16 @@ export async function readConversation(path: string): Promise<Pick<AntigravityPa
     ).all() as unknown as StepRow[]
     const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get() as
       { data?: Uint8Array } | undefined
-    const model = row?.data instanceof Uint8Array ? modelFromGenMetadata(row.data) : null
+    const data = row?.data instanceof Uint8Array ? row.data : null
+    const model = data ? modelFromGenMetadata(data) : null
+    const used = data ? contextFromGenMetadata(data) : null
+    const window = geminiWindowFor(model)
     const turn = turnFromSteps(steps)
-    return { ...(turn ? { turn } : {}), ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}) }
+    return {
+      ...(turn ? { turn } : {}),
+      ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}),
+      ...(used !== null && window ? { usedTokens: used, windowTokens: window } : {})
+    }
   } catch {
     return {}
   } finally {

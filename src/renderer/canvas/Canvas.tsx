@@ -10822,7 +10822,21 @@ export function Canvas() {
       const observedAt = Date.now()
       try {
         const active = await read().catch(() => [])
-        if (!disposed) useAgentStatus.getState().setAntigravityPanes(active, observedAt)
+        if (!disposed) {
+          useAgentStatus.getState().setAntigravityPanes(active, observedAt)
+          // Antigravity has no transcript tailer; its probe carries the context reading instead.
+          for (const pane of active) {
+            if (typeof pane === 'string' || !pane.conversationId || pane.usedTokens === undefined || !pane.windowTokens) continue
+            const sessionId = `antigravity:${pane.conversationId}`
+            const prior = useContextWindow.getState().bySessionId[sessionId]
+            if (prior?.usedTokens === pane.usedTokens && prior.model === (pane.modelLabel ?? null)) continue
+            useContextWindow.getState().set({
+              sessionId, usedTokens: pane.usedTokens, windowTokens: pane.windowTokens,
+              usedPercent: Math.min(100, Math.round((pane.usedTokens / pane.windowTokens) * 1000) / 10),
+              model: pane.modelLabel ?? null, updatedAt: observedAt
+            })
+          }
+        }
       } finally {
         inFlight = false
       }
