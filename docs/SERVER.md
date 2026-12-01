@@ -668,6 +668,13 @@ Server canvas control is disabled by default. Set `NODETERM_SERVER_CANVAS_CONTRO
 `--canvas-control`) to install the Server-local shim and enable its `/control/*` implementation.
 Every enabled request requires verified node identity.
 
+`open-terminal`, `open-agent` and `open-claude` accept the documented commands without creation
+flags. The Server uses the authorized target project and an acknowledged receipt for the caller's
+declared owner, task and workstream. A manual or legacy caller gets its own session label and an
+ad-hoc task and workstream. Each call gets a fresh creation key unless the caller supplies
+`--creation-id`. Run `nodeterm.sh help` for the override flags. New frames and stickies use the
+same admission, so Server teams can open their agents individually and group the returned IDs.
+
 #### The read-only pair: `list` and `board`
 
 `list` and `board` are the only v1 verbs that write nothing, and the only ones whose subject has to

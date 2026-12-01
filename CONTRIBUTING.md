@@ -559,6 +559,9 @@ complete owner/project/workstream/role metadata and exact matching creation key
 before POST, then require the authenticated read-only creation capability and
 truthful receipt publication guarantee. Manual browser creation uses its ordinary
 workspace/terminal path. Never infer task/creator evidence or backfill legacy cards.
+Authenticated Server canvas control fills omitted metadata before running the same admission and
+receipt publication checks. Inherited declarations require an acknowledged receipt for the exact
+caller. Keep the generated help, skill and real shim regression test aligned with this path.
 
 ### Codex local home routing and external status
 

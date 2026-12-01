@@ -28,9 +28,9 @@ export interface NodeOrganization {
 const forbidden = new Set(['__proto__', 'constructor', 'prototype'])
 export const organizationId = (v: unknown): v is string =>
   typeof v === 'string' && isSafeNodeId(v) && !forbidden.has(v)
-const label = (v: unknown): v is string =>
+export const organizationLabel = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= 160 && !/[\u0000-\u001f\u007f]/.test(v)
-const dimension = (v: unknown): v is string =>
+export const organizationDimension = (v: unknown): v is string =>
   typeof v === 'string' && /^[A-Za-z0-9._-]{1,80}$/.test(v) && !forbidden.has(v)
 export const organizationKey = (v: unknown): v is string =>
   typeof v === 'string' && /^[A-Za-z0-9._-]{8,128}$/.test(v) && !forbidden.has(v)
@@ -41,8 +41,8 @@ const keys = (v: Record<string, unknown>, allowed: string[]) =>
 
 export function parseOrganizationMetadata(v: unknown): OrganizationMetadata | undefined {
   if (!object(v) || !keys(v, ['owner', 'projectId', 'workstream', 'functionalRole']) ||
-    !label(v.owner) || !organizationId(v.projectId) || !dimension(v.workstream) ||
-    !dimension(v.functionalRole)) return undefined
+    !organizationLabel(v.owner) || !organizationId(v.projectId) || !organizationDimension(v.workstream) ||
+    !organizationDimension(v.functionalRole)) return undefined
   return { owner: v.owner, projectId: v.projectId, workstream: v.workstream, functionalRole: v.functionalRole }
 }
 
@@ -50,7 +50,7 @@ export function parseOrganizationPolicy(v: unknown): OrganizationPolicy | undefi
   if (!object(v) || !keys(v, ['version', 'projectId', 'roles', 'overrides']) ||
     v.version !== 1 || !organizationId(v.projectId) || !object(v.roles) ||
     Object.keys(v.roles).length > 64 ||
-    !Object.entries(v.roles).every(([k, id]) => dimension(k) && organizationId(id))) return undefined
+    !Object.entries(v.roles).every(([k, id]) => organizationDimension(k) && organizationId(id))) return undefined
   let overrides: OrganizationPolicy['overrides']
   if (v.overrides !== undefined) {
     if (!Array.isArray(v.overrides) || v.overrides.length > 128) return undefined
@@ -58,7 +58,7 @@ export function parseOrganizationPolicy(v: unknown): OrganizationPolicy | undefi
     overrides = []
     for (const row of v.overrides) {
       if (!object(row) || !keys(row, ['workstream', 'functionalRole', 'columnId']) ||
-        !dimension(row.workstream) || !dimension(row.functionalRole) || !organizationId(row.columnId)) return undefined
+        !organizationDimension(row.workstream) || !organizationDimension(row.functionalRole) || !organizationId(row.columnId)) return undefined
       const key = JSON.stringify([row.workstream, row.functionalRole])
       if (seen.has(key)) return undefined
       seen.add(key)

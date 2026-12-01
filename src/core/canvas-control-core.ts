@@ -287,6 +287,18 @@ export function mergeCanvasControlBlock(existing: string, block: string): string
   return existing + sep + full + '\n'
 }
 
+const SERVER_CREATION_HELP = [
+  'On Server Edition, open-terminal, open-agent and open-claude can omit all creation flags.',
+  'The Server inherits the verified caller’s declared owner, task and workstream and uses the authorized target project.',
+  'A caller without a creation record gets a session owner label and an ad-hoc task and workstream.',
+  'The same defaults apply to new frames from group and new notes from sticky --create yes.',
+  'Optional overrides are --owner <name>, --task-id <stable key>, --workstream <name> and --functional-role <role> (default worker).',
+  'The Server generates a new --creation-id for each call. Supply a unique key when you need to identify a particular request.',
+  '--organization-project, if supplied, must match the target selected by --project or the caller’s project.',
+  '--task-planning takes JSON whose taskId matches the resulting task. Task and creation keys use 8–128 letters, digits, dots, underscores or hyphens.',
+  'On Server Edition, use individual open-agent calls and group the returned ids for a team. The spawn-team verb and --group on open are desktop features.'
+]
+
 /** The instructions body telling codex/gemini how to control the nodeterm canvas.
  *  Keep the verb list in sync with the skill template in canvas-control.ts. */
 export function buildCanvasControlInstructions(shimPath: string): string {
@@ -321,6 +333,8 @@ export function buildCanvasControlInstructions(shimPath: string): string {
     'its own card, while every node previously spawned by that node id keeps the same owner and no',
     'other node is adopted. If project provenance cannot be established, open the terminal from the',
     'canvas inside the target project.',
+    '',
+    ...SERVER_CREATION_HELP,
     '',
     'Verbs:',
     '- `list` — current nodes (id, kind, title). Start here when you need a node id.',
@@ -499,8 +513,7 @@ export const CONTROL_UNREACHABLE_MSG = 'Could not reach nodeterm (control endpoi
 
 /** The verb list `help` prints, DERIVED from the registry rather than re-typed — a verb added to
  *  `VERBS` is discoverable from the CLI the day it lands, which is the whole point of the verb.
- *  Names only, deliberately: flags live in the skill body, and a second copy of them here would be
- *  a second thing to keep in sync. */
+ *  The Server creation help is shared with both installed documentation formats. */
 export const helpVerbList = (): string => VERBS.join(' ')
 
 /** The registry, exposed for the `help` test so it asserts against the source of truth rather than
@@ -571,6 +584,10 @@ if [ "$nt_verb" = "help" ] || [ "$nt_verb" = "--help" ] || [ "$nt_verb" = "-h" ]
   # word of the verb list is \`list\` — which sh then tried to RUN.
   echo 'Run with no verb to list the current nodes (same as \`list\`).'
   echo "Flags take a value: --flag value, or --flag=value when the value starts with '--'."
+  cat <<'NODETERM_CREATION_HELP'
+
+${SERVER_CREATION_HELP.join('\n')}
+NODETERM_CREATION_HELP
   echo "Per-verb flags are documented in the manage-nodeterm-canvas skill / instructions block."
   exit 0
 fi
@@ -797,6 +814,8 @@ promotes a plain terminal to that agent for the node's lifetime; it may update i
 every node previously spawned by that node id keeps the same owner and no other node is adopted. If
 project provenance cannot be established, open the terminal from the canvas inside the target
 project.
+
+${SERVER_CREATION_HELP.join('\n')}
 
 Verbs:
 - \`list\` — list current nodes (id, kind, title). Start here when you need a node id.

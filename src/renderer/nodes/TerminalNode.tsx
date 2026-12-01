@@ -4658,7 +4658,7 @@ export function TerminalNode({
           childIds={childIds}
           onOpenParent={openParent}
         />
-        <OrganizationBadge organization={data.organization} nodeId={id} />
+        <OrganizationBadge organization={data.organization} nodeId={id} taskId={data.taskPlanning?.taskId} />
         <TaskPlanningBadge planning={data.taskPlanning} nodeId={id} />
         {status?.session && status.session !== data.title && status.session !== displayTitle && (
           <span className="term-node__session" title={status.session}>
