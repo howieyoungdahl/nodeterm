@@ -5,6 +5,7 @@ import { normalizeSessionLabel } from '../lib/sessionLabel'
 import { CardRoleChip } from '../components/CardRoleChip'
 import { setTerminalUnavailable } from '../state/terminalAvailability'
 import { OrganizationBadge } from '../components/OrganizationBadge'
+import { AntigravityModelChip } from '../components/AntigravityModelChip'
 import { TaskPlanningBadge } from '../components/TaskPlanningBadge'
 import { taskDisplayTitle, useProjectTaskLink } from '../state/externalTaskBoard'
 import {
@@ -4690,6 +4691,7 @@ export function TerminalNode({
           }
           warning={accountFallback}
         />
+        <AntigravityModelChip nodeId={id} />
         {data.ssh ? (
           <span
             className="term-ssh-chip"

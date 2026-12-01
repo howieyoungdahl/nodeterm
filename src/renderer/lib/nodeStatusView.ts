@@ -33,7 +33,7 @@ export function statusViewFor(
   const observed = status?.antigravity
   const superseded = observed && (status?.stateAt ?? 0) <= observed.observedAt
   if (observed?.active || superseded) {
-    return deriveNodeStatus({ antigravityRunning: observed?.active, now })
+    return deriveNodeStatus({ antigravityRunning: observed?.active, antigravityTurn: observed?.active ? observed.turn : undefined, now })
   }
   return deriveNodeStatus({
     state: status?.state,

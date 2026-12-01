@@ -11,6 +11,7 @@ import { showsStatus } from '../../lib/nodeStatusView'
 import { CardRoleChip } from '../CardRoleChip'
 import { OrganizationBadge } from '../OrganizationBadge'
 import { TaskPlanningBadge } from '../TaskPlanningBadge'
+import { AntigravityModelChip } from '../AntigravityModelChip'
 import { assessTaskUrgency, parseTaskPlanning } from '@shared/task-planning'
 
 import { effectivePriority } from '../../lib/kanbanPriority'
@@ -182,6 +183,7 @@ export const SessionCard = memo(function SessionCard({
           onOpenParent={onOpenParent}
         />
         <TaskPlanningBadge boardHasStatus planning={session.taskPlanning} nodeId={session.id} />
+        <AntigravityModelChip nodeId={session.id} />
       </div>}
       {session.organization && <div className="kanban-card__metarow"><OrganizationBadge organization={session.organization} nodeId={session.id} taskId={planning?.taskId} /></div>}
       {(showStatus || sleeping) && <div className="kanban-card__status">

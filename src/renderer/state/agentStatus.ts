@@ -6,7 +6,7 @@ import type { AgentId } from '@shared/agents/config'
 import type { AgentState } from '@shared/agents/normalize'
 import { FAILABLE_STATES } from '@shared/node-status'
 import type { NodeFailureFact, PaneEvidence } from '@shared/node-status'
-import type { AgentStatusSnapshot, NodeTerminalApi, ObservedClaudeAccount } from '@shared/types'
+import type { AgentStatusSnapshot, AntigravityPane, AntigravityTurn, NodeTerminalApi, ObservedClaudeAccount } from '@shared/types'
 
 /**
  * Transient per-node status for agent (e.g. Claude Code) sessions, driven by the agent's hooks.
@@ -50,7 +50,14 @@ import type { AgentStatusSnapshot, NodeTerminalApi, ObservedClaudeAccount } from
 export interface AgentNodeStatus {
   idleSince?: number
   /** Display-only foreground evidence for a CLI with no Nodeterm turn events. */
-  antigravity?: { active: boolean; observedAt: number }
+  antigravity?: {
+    active: boolean
+    observedAt: number
+    /** The turn and model Antigravity's own local files show, when the host could read them. */
+    turn?: AntigravityTurn
+    model?: string
+    modelLabel?: string
+  }
   /**
    * When this node's agent ended its own session (mirror `endedAt`). Renders EXITED rather than
    * UNKNOWN; cleared by any later state or session start. Transient like `state`.
@@ -263,7 +270,8 @@ export interface AgentStatusStore {
   markFailed(id: string, at: number, reason?: string): void
   /** Record what a pane probe proved, per node id (see `pane`). Writes nothing to localStorage. */
   setPaneEvidence(evidence: Record<string, PaneEvidence>): void
-  setAntigravityPanes(nodeIds: readonly string[], observedAt: number): void
+  /** Bare ids come from an older host that reported only the foreground fact. */
+  setAntigravityPanes(panes: ReadonlyArray<AntigravityPane | string>, observedAt: number): void
   /** Clear `working` entries whose last event is older than `staleMs` (lost-Stop safety net). */
   sweepStaleWorking(staleMs?: number): void
   /**
@@ -606,20 +614,25 @@ export function createAgentStatusSession(
         return { byId }
       }),
 
-    setAntigravityPanes: (nodeIds, observedAt) =>
+    setAntigravityPanes: (panes, observedAt) =>
       set((s) => {
-        const active = new Set(nodeIds)
+        const active = new Map(panes.map(p => typeof p === 'string' ? [p, { nodeId: p }] : [p.nodeId, p]))
         const byId = { ...s.byId }
         let changed = false
-        for (const id of new Set([...nodeIds, ...Object.keys(s.byId)])) {
+        for (const id of new Set([...active.keys(), ...Object.keys(s.byId)])) {
           const status = s.byId[id]
           const prior = status?.antigravity
-          const running = active.has(id)
-          if (!running && !prior?.active) continue
-          if (running && prior?.active) {
+          const pane = active.get(id)
+          if (!pane && !prior?.active) continue
+          if (pane && prior?.active && prior.turn === pane.turn && prior.model === pane.model) {
             prior.observedAt = observedAt
           } else {
-            byId[id] = { ...(status ?? EMPTY), antigravity: { active: running, observedAt: prior && !running ? prior.observedAt : observedAt } }
+            byId[id] = {
+              ...(status ?? EMPTY),
+              antigravity: pane
+                ? { active: true, observedAt, turn: pane.turn, model: pane.model, modelLabel: pane.modelLabel }
+                : { active: false, observedAt: prior!.observedAt }
+            }
             changed = true
           }
         }

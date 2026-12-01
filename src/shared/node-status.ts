@@ -147,6 +147,8 @@ export interface NodeFailureFact {
 export interface NodeStatusInput {
   /** Foreground Antigravity was observed on this node by its terminal host. */
   antigravityRunning?: boolean
+  /** That Antigravity conversation's turn, from the CLI's own step log. Absent = unreadable. */
+  antigravityTurn?: 'working' | 'waiting' | 'idle'
   /** Last hook-fed state. `undefined` = nothing has ever reported for this node. */
   state?: AgentState
   idleSince?: number
@@ -248,14 +250,19 @@ const ATTENTION_KINDS = new Set<NodeStatusKind>(['blocked', 'waiting', 'failed']
 
 export function deriveNodeStatus(input: NodeStatusInput): NodeStatusView {
   if (input.antigravityRunning) {
+    const turn = input.antigravityTurn
+    const kind: NodeStatusKind = turn ?? 'running'
     return {
-      kind: 'running',
-      ...NODE_STATUS_PRESENTATION.running,
+      kind,
+      ...NODE_STATUS_PRESENTATION[kind],
       age: '',
       ageMs: null,
       stale: false,
       reason: '',
-      detail: 'Antigravity is running in this terminal. Turn status is unavailable.'
+      detail: turn === 'idle' ? 'Antigravity finished its turn and is waiting for a prompt.'
+        : turn === 'working' ? 'Antigravity is working on a turn.'
+        : turn === 'waiting' ? 'Antigravity is waiting for your answer.'
+        : 'Antigravity is running in this terminal. Turn status is unavailable.'
     }
   }
   const staleMs = input.staleMs ?? NODE_STATUS_STALE_MS
