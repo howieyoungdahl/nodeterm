@@ -9,13 +9,18 @@ export function TaskPlanningBadge({ planning, nodeId, boardHasStatus }: { planni
   if (external) {
     if (boardHasStatus && !external.available) return null
     const task = external.task
-    if (!task) return <span className="task-planning-facts">
-      {meta?.category && meta.category !== 'needs-classification' && <span className="task-planning-chip"
-        title="Local category">{meta.category.replaceAll('-', ' ')}</span>}
-      {external.manageUrl ? <a className="kanban-card__task" href={external.manageUrl} target="_blank" rel="noreferrer"
-        draggable={false} onClick={event => event.stopPropagation()}>Link to task…</a> :
-        <span className="task-planning-note">{external.available ? 'No verified task link' : 'Work board unavailable'}</span>}
-    </span>
+    if (!task) {
+      // A session with no Board task shows its local category, the picker when the Board offers one,
+      // or the outage. A reachable Board without a picker adds nothing: there is nothing to act on.
+      const category = meta?.category && meta.category !== 'needs-classification' ? meta.category : null
+      if (!category && !external.manageUrl && external.available) return null
+      return <span className="task-planning-facts">
+        {category && <span className="task-planning-chip" title="Local category">{category.replaceAll('-', ' ')}</span>}
+        {external.manageUrl ? <a className="kanban-card__task" href={external.manageUrl} target="_blank" rel="noreferrer"
+          draggable={false} onClick={event => event.stopPropagation()}>Link to task…</a> :
+          !external.available && <span className="task-planning-note">Work board unavailable</span>}
+      </span>
+    }
     return <span className="task-planning-facts" aria-label="Task details">
       <span className="task-planning-chip task-planning-chip--workflow" title={`Workflow for ${task.task}`}>
         {task.workflow ?? 'Unassigned workflow'}
