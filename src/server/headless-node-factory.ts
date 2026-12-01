@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
-import { creationAdmission, creationFlags, creationFromArgs } from '../shared/assistant-creation'
+import { creationAdmission, creationFlags, creationFromArgs, type AssistantCreation } from '../shared/assistant-creation'
+import { organizationDimension, organizationId, organizationKey, organizationLabel, type OrganizationMetadata } from '../shared/kanban-organization'
 import { planningAtCreation } from '../shared/task-planning'
 import type { AssistantCreationReceipts } from './assistant-creation-receipts'
 import { planOrganization, placeNode } from '../core/kanban-organization'
 import { addBoardColumn, assignBoardCard, parseCreateFlag, resolveBoardColumn } from './board-assign'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import path from 'node:path'
 
 import { publishCanvasMutation } from '../core/canvas-sync'
@@ -79,6 +79,15 @@ export interface ServerControlReply {
   result?: unknown
   error?: string
 }
+
+interface PreparedCreation {
+  args: Record<string, string>
+  creation: AssistantCreation
+  organization: OrganizationMetadata
+}
+
+const creationKeyHelp = 'use 8–128 letters, digits, dots, underscores or hyphens'
+const creationDimensionHelp = 'use 1–80 letters, digits, dots, underscores or hyphens'
 
 /** The PtyManager surface the headless factory uses, kept narrow for deterministic tests. */
 export interface HeadlessPty {
@@ -792,38 +801,107 @@ export class HeadlessNodeFactory {
     this.mutationQueue = deps.mutationQueue ?? new WorkspaceMutationQueue()
   }
 
-  private async creationReady(sourceNodeId: string, project: Project, args: Record<string, string>, verified: boolean): Promise<string | undefined> {
+  private async prepareCreation(source: { node: CanvasNodeState; project: Project }, project: Project,
+    input: Record<string, string>, verified: boolean): Promise<PreparedCreation | { error: string }> {
+    if (!verified) return { error: 'assistant_creation_verified_source_required' }
+    const receipts = this.deps.creationReceipts
+    if (!receipts) return { error: 'assistant_creation_evidence_unavailable' }
+    const sourceNodeId = source.node.id
+    const args = { ...input }
+
+    if (args['task-id'] !== undefined && !organizationKey(args['task-id'])) {
+      return { error: `assistant_creation_invalid_task: pass --task-id <stable task key>; ${creationKeyHelp}` }
+    }
+    if (args['creation-id'] !== undefined && !organizationKey(args['creation-id'])) {
+      return { error: `assistant_creation_invalid_key: pass --creation-id <unique request key>; ${creationKeyHelp}` }
+    }
+    if (args.owner !== undefined && !organizationLabel(args.owner)) {
+      return { error: 'assistant_creation_invalid_owner: pass --owner "<owner name>" (1–160 printable characters)' }
+    }
+    for (const flag of ['workstream', 'functional-role']) {
+      if (args[flag] !== undefined && !organizationDimension(args[flag])) {
+        return { error: `assistant_creation_invalid_organization: pass --${flag} <name>; ${creationDimensionHelp}` }
+      }
+    }
+    if (!organizationId(project.id)) {
+      return { error: 'assistant_creation_invalid_project: pass --project <valid project id> granted by open-project' }
+    }
+    if (args['organization-project'] !== undefined && args['organization-project'] !== project.id) {
+      return { error: `assistant_creation_project_mismatch: omit --organization-project or pass --organization-project ${project.id}` }
+    }
+
+    // Resolve descriptive defaults only for the verified source. The saved creation key is a
+    // locator; an exact match in the private creator ledger and acknowledged receipt proves it.
+    // Legacy/manual agents may open ad-hoc work under their own session label.
+    const creator = this.ownership.ownerOf(sourceNodeId)
+    if (creator?.assistantCreationId && (args.owner === undefined || args['task-id'] === undefined || args.workstream === undefined)) {
+      const key = source.node.assistantCreation?.creationId
+      let inherited: OrganizationMetadata | undefined
+      try {
+        if (creator.projectId === source.project.id && organizationKey(key)) {
+          const receipt = await receipts.find({
+            principal: creator.sourceNodeId === OPS_OPERATOR_SOURCE_ID ? 'ops-bearer' : 'verified-node',
+            sourceNodeId: creator.sourceNodeId, projectId: source.project.id
+          }, key)
+          if (receipt?.id === creator.assistantCreationId) {
+            inherited = receipt.nodes.find((node) => node.nodeId === sourceNodeId)?.organization
+            if (inherited) args['task-id'] ??= receipt.creation.taskId
+          }
+        }
+      } catch {
+        // An unreadable receipt cannot supply defaults.
+      }
+      if (!inherited && (args.owner === undefined || args['task-id'] === undefined)) {
+        const missing = [args.owner === undefined ? '--owner "<owner name>"' : '',
+          args['task-id'] === undefined ? '--task-id <stable task key>' : ''].filter(Boolean).join(' and ')
+        return { error: `assistant_creation_caller_metadata_unavailable: caller receipt could not be verified; pass ${missing}` }
+      }
+      if (inherited) {
+        args.owner ??= inherited.owner
+        args.workstream ??= inherited.workstream
+      }
+    }
+
+    args.owner ??= `Session ${sourceNodeId}`
+    args['task-id'] ??= `ad-hoc-${randomUUID()}`
+    args['creation-id'] ??= randomUUID()
+    args['organization-project'] ??= project.id
+    args.workstream ??= 'ad-hoc'
+    args['functional-role'] ??= 'worker'
+
     const { creation, organization } = creationFromArgs(args)
-    if (!verified) return 'assistant_creation_verified_source_required'
-    const refusal = creationAdmission(creation, organization, project.id)
-    if (refusal) return refusal
-    if (!this.deps.creationReceipts) return 'assistant_creation_evidence_unavailable'
+    if (!creation && args['task-planning'] !== undefined) {
+      return { error: 'assistant_creation_invalid_planning: pass --task-planning with valid JSON whose taskId matches --task-id' }
+    }
+    const refusal = creationAdmission(creation, organization, project.id, args['creation-id'])
+    if (refusal) return { error: refusal }
     try {
-      const held = await this.deps.creationReceipts.find({ principal: 'verified-node', sourceNodeId, projectId: project.id }, creation!.creationId)
-      if (held) return 'assistant_creation_receipt_exists_inspect_do_not_repeat'
-    } catch { return 'assistant_creation_receipt_unconfirmed_inspect_do_not_repeat' }
+      const held = await receipts.find({ principal: 'verified-node', sourceNodeId, projectId: project.id }, args['creation-id'])
+      if (held) return { error: 'assistant_creation_receipt_exists_inspect_do_not_repeat' }
+    } catch { return { error: 'assistant_creation_receipt_unconfirmed_inspect_do_not_repeat' } }
+    return { args, creation: creation!, organization: organization! }
   }
 
-  private async recordCreation(sourceNodeId: string, project: Project, args: Record<string, string>, nodes: CanvasNodeState[]) {
-    const { creation, organization } = creationFromArgs(args)
-    if (creationAdmission(creation, organization, project.id) || !this.deps.creationReceipts) throw new Error('assistant_creation_admission_failed')
+  private async recordCreation(sourceNodeId: string, project: Project, prepared: PreparedCreation, nodes: CanvasNodeState[]) {
+    const { args, creation, organization } = prepared
+    if (creationAdmission(creation, organization, project.id, args['creation-id']) || !this.deps.creationReceipts) throw new Error('assistant_creation_admission_failed')
     const fingerprint = createHash('sha256').update(JSON.stringify(Object.fromEntries(Object.entries(args).sort(([a], [b]) => a.localeCompare(b))))).digest('hex')
     let receipt
     try {
       receipt = await this.deps.creationReceipts.record({ principal: 'verified-node', sourceNodeId, projectId: project.id },
-        creation!, nodes.map(n => ({ nodeId: n.id, organization: organization! })), fingerprint)
+        creation, nodes.map(n => ({ nodeId: n.id, organization })), fingerprint)
     } catch (error) { throw new CreationReceiptRefusal('assistant_creation_receipt_unconfirmed_inspect_do_not_repeat', { cause: error }) }
     for (const node of nodes) {
       node.assistantCreation = creation
-      node.taskPlanning = planningAtCreation(creation!.taskId, organization!.functionalRole, creation!.planning)
+      node.taskPlanning = planningAtCreation(creation.taskId, organization.functionalRole, creation.planning)
       // Structural nodes carry the same immutable ownership intent, but are not terminal
       // organization targets. Receipt admission must not depend on Kanban eligibility.
       if (node.kind !== 'terminal') {
-        node.organization = { version: 1, mode: 'manual', metadata: organization!, columnId: null,
+        node.organization = { version: 1, mode: 'manual', metadata: organization, columnId: null,
           sequence: 1, receiptId: receipt.id }
         continue
       }
-      const plan = planOrganization(project, node, organization!, { attested: true, creating: true })
+      const plan = planOrganization(project, node, organization, { attested: true, creating: true })
       if (!plan.organization) throw new Error('assistant_creation_organization_failed')
       node.organization = { ...plan.organization, receiptId: receipt.id }
       project.kanban = placeNode(project.kanban, node.id, { columnId: plan.to, index: -1, previous: null, next: null })
@@ -1792,8 +1870,8 @@ export class HeadlessNodeFactory {
         return { ok: false, error: 'source node is not a control-capable agent' }
       }
 
-      const admission = await this.creationReady(sourceNodeId, source.project, args, verified)
-      if (admission) return { ok: false, error: admission }
+      const creation = await this.prepareCreation(source, source.project, args, verified)
+      if ('error' in creation) return { ok: false, error: creation.error }
       const ids = (args.nodes ?? '').split(',').map((id) => id.trim()).filter(Boolean)
       const unowned = this.unownedMutation(sourceNodeId, ids)
       if (unowned) return this.ownershipRefusal('group', sourceNodeId, unowned)
@@ -1817,7 +1895,7 @@ export class HeadlessNodeFactory {
       }
 
       source.project.nodes = grouped.nodes
-      const receipt = await this.recordCreation(sourceNodeId, source.project, args, source.project.nodes.filter(n => n.id === grouped.groupId))
+      const receipt = await this.recordCreation(sourceNodeId, source.project, creation, source.project.nodes.filter(n => n.id === grouped.groupId))
       await this.deps.workspaceStore.save(workspace)
       this.ownership.record(grouped.groupId, {
         sourceNodeId,
@@ -2264,10 +2342,6 @@ export class HeadlessNodeFactory {
         }
       }
 
-      const declaration = creationFromArgs(args)
-      const declarationRefusal = creationAdmission(declaration.creation, declaration.organization, args['organization-project'])
-      if (declarationRefusal) return { ok: false, error: declarationRefusal }
-
       const workspace = await this.deps.workspaceStore.load({ sideline: false })
       const source = await this.resolveSource(workspace, sourceNodeId)
       if ('ok' in source) return source
@@ -2281,8 +2355,8 @@ export class HeadlessNodeFactory {
       const unownedAfter = this.unownedMutation(sourceNodeId, after)
       if (unownedAfter) return this.ownershipRefusal(verb, sourceNodeId, unownedAfter)
 
-      const admission = await this.creationReady(sourceNodeId, target, args, verified)
-      if (admission) return { ok: false, error: admission }
+      const creation = await this.prepareCreation(source, target, args, verified)
+      if ('error' in creation) return { ok: false, error: creation.error }
       const settings = this.deps.settings()
       const normalNodeSize = terminalSize(settings)
       const nodeSizeName = verb === 'open-agent'
@@ -2466,7 +2540,7 @@ export class HeadlessNodeFactory {
       target.ropes = ropes
       target.bridges = bridges
       // Creation places only the new cards. Grouping existing cards requires an explicit command.
-      const receipt = await this.recordCreation(sourceNodeId, target, args, created)
+      const receipt = await this.recordCreation(sourceNodeId, target, creation, created)
       await this.deps.workspaceStore.save(workspace)
       for (const node of created) {
         this.ownership.record(node.id, { sourceNodeId, projectId: target.id, assistantCreationId: receipt.id })
@@ -2663,12 +2737,12 @@ export class HeadlessNodeFactory {
       if ('error' in resolved) return { ok: false, error: `sticky: ${resolved.error}` }
 
       let node: CanvasNodeState | undefined
-      let created = false
+      let creation: PreparedCreation | undefined
       if ('id' in resolved) node = source.project.nodes.find((candidate) => candidate.id === resolved.id)
       else if (parsed.create) {
-        const admission = await this.creationReady(sourceNodeId, source.project, args, verified)
-        if (admission) return { ok: false, error: admission }
-        created = true
+        const prepared = await this.prepareCreation(source, source.project, args, verified)
+        if ('error' in prepared) return { ok: false, error: prepared.error }
+        creation = prepared
         node = {
           id: nextId('sticky'),
           kind: 'sticky',
@@ -2690,7 +2764,7 @@ export class HeadlessNodeFactory {
         }
       }
       if (!node) return { ok: false, error: 'sticky: note disappeared while resolving it' }
-      if (!created && !this.ownsMutation(sourceNodeId, node.id)) {
+      if (!creation && !this.ownsMutation(sourceNodeId, node.id)) {
         return this.ownershipRefusal('sticky', sourceNodeId, node.id)
       }
 
@@ -2699,11 +2773,12 @@ export class HeadlessNodeFactory {
       node.text = write.text
       node.textUpdatedAt = (this.deps.now ?? Date.now)()
       node.textUpdatedBy = source.node.title || source.node.id
-      const receipt = created ? await this.recordCreation(sourceNodeId, source.project, args, [node]) : undefined
+      const receipt = creation ? await this.recordCreation(sourceNodeId, source.project, creation, [node]) : undefined
       await this.deps.workspaceStore.save(workspace)
-      if (created) {
-        this.ownership.record(node.id, { sourceNodeId, projectId: source.project.id, assistantCreationId: receipt!.id })
+      if (receipt) {
+        this.ownership.record(node.id, { sourceNodeId, projectId: source.project.id, assistantCreationId: receipt.id })
       }
+      const created = !!receipt
       this.publish(source.project, [node])
       return {
         ok: true,

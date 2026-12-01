@@ -222,21 +222,44 @@ describe('HeadlessNodeFactory', () => {
     fs.rmSync(dataDir, { recursive: true, force: true })
   })
 
-  it('requires exact declared task/owner metadata on the real creation boundary without writing or spawning', async () => {
+  it('refuses invalid explicit metadata and missing receipt-backed defaults before writing or spawning', async () => {
     const receipts = new AssistantCreationReceipts(path.join(dataDir, 'creation-admission'))
     const actual = new HeadlessNodeFactory({ ...factoryDeps, creationReceipts: receipts })
     const before = fs.readFileSync(path.join(dataDir, 'workspace.json'), 'utf8')
     const complete = declaredArgs({})
-    for (const key of ['task-id', 'creation-id', 'owner', 'workstream', 'functional-role', 'organization-project']) {
-      const args: Record<string, string> = { ...complete }; delete args[key]
-      await expect(actual.openTerminal('term-source', args, true)).resolves.toMatchObject({ ok: false,
-        error: expect.stringContaining('assistant_creation_requires') })
+    for (const key of ['task-id', 'creation-id', 'owner', 'workstream', 'functional-role', 'organization-project', 'task-planning']) {
+      await expect(actual.openTerminal('term-source', { ...complete, [key]: '' }, true)).resolves.toMatchObject({ ok: false,
+        error: expect.stringContaining(`--${key}`) })
     }
-    await expect(actual.group('term-source', { nodes: 'term-owned' }, true)).resolves.toMatchObject({ ok: false })
-    await expect(actual.sticky('term-source', { node: 'new note', text: 'synthetic' }, true)).resolves.toMatchObject({ ok: false })
+    await expect(actual.group('term-source', { nodes: 'term-owned' }, false)).resolves.toMatchObject({ ok: false })
+    await expect(actual.sticky('term-source', { node: 'new note', text: 'synthetic', create: 'yes', owner: '' }, true))
+      .resolves.toMatchObject({ ok: false, error: expect.stringContaining('--owner') })
     await expect(actual.openTerminal('term-source', complete, false)).resolves.toMatchObject({ ok: false })
+    ownership.record('term-source', { sourceNodeId: 'ops-operator', projectId: 'project-1', assistantCreationId: randomUUID() })
+    await expect(actual.openTerminal('term-source', {}, true)).resolves.toMatchObject({ ok: false,
+      error: expect.stringContaining('pass --owner "<owner name>" and --task-id <stable task key>') })
     expect(fs.readFileSync(path.join(dataDir, 'workspace.json'), 'utf8')).toBe(before)
     expect(pty.creates).toEqual([]); expect(pty.sends).toEqual([])
+    await expect(actual.openTerminal('term-source', { owner: 'Explicit owner', 'task-id': 'explicit-task' }, true)).resolves.toMatchObject({ ok: true })
+    actual.stop()
+  })
+
+  it('uses ad-hoc metadata for a verified old card even if its saved metadata names someone else', async () => {
+    const receipts = new AssistantCreationReceipts(path.join(dataDir, 'ad-hoc-creation'))
+    const actual = new HeadlessNodeFactory({ ...factoryDeps, creationReceipts: receipts })
+    const workspace = await store.load({ sideline: false })
+    const source = workspace.projects[0].nodes.find(n => n.id === 'term-source')!
+    source.assistantCreation = { version: 1, taskId: 'borrowed-task', creationId: 'borrowed-creation', declaredOwner: 'Someone else' }
+    await store.save(workspace)
+
+    const result = await actual.openTerminal(source.id, {}, true)
+    expect(result.ok).toBe(true)
+    const id = (result.result as { id: string }).id
+    const child = (await store.load({ sideline: false })).projects[0].nodes.find(n => n.id === id)
+    expect(child).toMatchObject({
+      assistantCreation: { taskId: expect.stringMatching(/^ad-hoc-/), declaredOwner: 'Session term-source' },
+      organization: { metadata: { owner: 'Session term-source', workstream: 'ad-hoc', projectId: 'project-1', functionalRole: 'worker' } }
+    })
     actual.stop()
   })
 

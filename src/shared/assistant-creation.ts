@@ -1,4 +1,4 @@
-import { organizationKey, parseOrganizationMetadata, type OrganizationMetadata } from './kanban-organization'
+import { organizationKey, organizationLabel, parseOrganizationMetadata, type OrganizationMetadata } from './kanban-organization'
 import { defaultTaskPlanning, parseTaskPlanning, type TaskPlanning } from './task-planning'
 
 /** Declared task ownership is descriptive content, never authenticated creator identity. */
@@ -14,7 +14,7 @@ export function parseAssistantCreation(value: unknown): AssistantCreation | unde
   const v = value as Record<string, unknown>
   if (Object.keys(v).some(k => !['version', 'taskId', 'creationId', 'declaredOwner', 'planning'].includes(k)) ||
     v.version !== 1 || !organizationKey(v.taskId) || !organizationKey(v.creationId) ||
-    typeof v.declaredOwner !== 'string' || !v.declaredOwner || v.declaredOwner.length > 160 || /[\x00-\x1f\x7f]/.test(v.declaredOwner)) return
+    !organizationLabel(v.declaredOwner)) return
   const planning = v.planning === undefined ? undefined : parseTaskPlanning(v.planning)
   if (v.planning !== undefined && (!planning || planning.taskId !== v.taskId)) return
   return { version: 1, taskId: v.taskId, creationId: v.creationId, declaredOwner: v.declaredOwner,

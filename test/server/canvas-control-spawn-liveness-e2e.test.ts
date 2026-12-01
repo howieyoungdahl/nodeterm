@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +12,7 @@ import { sessionName, TMUX_SOCKET } from '../../src/core/tmux-naming'
 import { privateTmuxSocketReason } from '../../src/core/tmux-test-socket'
 import { startServer } from '../../src/server/index'
 import type { ServerControlReply } from '../../src/server/headless-node-factory'
-import type { Workspace } from '../../src/shared/types'
+import type { CanvasNodeState, Workspace } from '../../src/shared/types'
 
 const hasTmux = (() => {
   try {
@@ -49,6 +50,11 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
   let close: (() => Promise<void>) | undefined
   const createdIds = new Set<string>()
 
+  const savedNodes = (): CanvasNodeState[] => {
+    const project = JSON.parse(fs.readFileSync(path.join(projectDir, '.nodeterm', 'project.json'), 'utf8'))
+    return project.nodes
+  }
+
   beforeAll(async () => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-server-spawn-live-'))
     projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-server-spawn-project-'))
@@ -85,7 +91,7 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
     // pane command is replaced with a short-lived local printf.
     fs.writeFileSync(
       path.join(dataDir, 'settings.json'),
-      JSON.stringify({ agentLaunchCommands: { codex: 'printf disposable-codex' } }),
+      JSON.stringify({ agentLaunchCommands: { codex: 'printf disposable-codex', claude: 'printf disposable-claude' } }),
       'utf8'
     )
 
@@ -107,10 +113,7 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
   afterAll(async () => {
     await close?.()
     try {
-      const workspace = JSON.parse(
-        fs.readFileSync(path.join(dataDir, 'workspace.json'), 'utf8')
-      ) as Workspace
-      for (const node of workspace.projects.flatMap((project) => project.nodes)) {
+      for (const node of savedNodes()) {
         if (node.id !== 'source') createdIds.add(node.id)
       }
     } catch {
@@ -149,6 +152,87 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
     return { status: response.status, reply: JSON.parse(raw) as ServerControlReply }
   }
 
+  async function operatorSource() {
+    const key = 'agent-open-source-creation'
+    const response = await fetch(`http://127.0.0.1:${serverPort}/opsapi/nodes`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fs.readFileSync(path.join(dataDir, 'ops-token'), 'utf8').trim()}`,
+        'content-type': 'application/json' },
+      body: JSON.stringify({
+        projectId: 'spawn-project', idempotencyKey: key, title: 'Fresh source card',
+        organization: { projectId: 'spawn-project', owner: 'Lane director', workstream: 'agent-open', functionalRole: 'director' },
+        creation: { version: 1, taskId: 'fixture-agent-open', creationId: key, declaredOwner: 'Lane director' }
+      })
+    })
+    const { id } = await response.json() as { id: string }
+    expect(response.ok).toBe(true)
+    createdIds.add(id)
+    await checkIn(id)
+    return id
+  }
+
+  async function checkIn(nodeId: string) {
+    const response = await fetch(`http://127.0.0.1:${hookServer.getPort()}/hook/claude`, {
+      method: 'POST',
+      headers: { 'X-Nodeterm-Hook-Token': hookServer.getToken(),
+        'X-Nodeterm-Node-Token': nodeAuthToken(hookServer.nodeAuthSecretOrNull()!, nodeId),
+        'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ nodeId, payload: JSON.stringify({ hook_event_name: 'Stop',
+        session_id: randomUUID(), is_interrupt: false }) })
+    })
+    expect(response.status).toBe(204)
+  }
+
+  function shim(nodeId: string, ...args: string[]) {
+    // Real generated shim, real endpoint and the token file minted for the fresh source pane.
+    return new Promise<{ code: number; output: string }>((resolve, reject) => {
+      execFile('sh', [path.join(dataDir, 'canvas-control', 'nodeterm.sh'), ...args], {
+        env: { PATH: process.env.PATH, HOME: dataDir, ...hookServer.buildPtyEnv(nodeId, 'claude') },
+        timeout: 6_000
+      }, (error, stdout, stderr) => {
+        if (error && typeof error.code !== 'number') reject(error)
+        else resolve({ code: (error?.code as number | undefined) ?? 0, output: (stdout + stderr).trim() })
+      })
+    })
+  }
+
+  it('opens Codex and a plain terminal through the documented shim with the caller’s declared task', async () => {
+    const source = await operatorSource()
+    const codex = await shim(source, 'open-agent', '--agent', 'codex', '--model', 'gpt-6.2-sol', '--cwd', projectDir)
+    const terminal = await shim(source, 'open-terminal', '--cwd', projectDir, '--cmd', 'printf disposable-terminal')
+    expect([codex, terminal]).toEqual([
+      { code: 0, output: expect.stringMatching(/opened.*term-/i) },
+      { code: 0, output: expect.stringMatching(/opened.*term-/i) }
+    ])
+    const nodes = savedNodes()
+    const children = [codex, terminal].map(({ output }) => nodes.find(
+      (node) => node.id.startsWith('term-') && output.includes(node.id)
+    )!)
+    for (const child of children) {
+      expect(child).toMatchObject({
+        assistantCreation: { taskId: 'fixture-agent-open', declaredOwner: 'Lane director' },
+        organization: { metadata: { owner: 'Lane director', projectId: 'spawn-project', workstream: 'agent-open', functionalRole: 'worker' } },
+        taskPlanning: { taskId: 'fixture-agent-open' }
+      })
+    }
+    expect(children[0].agentModel).toBe('gpt-6.2-sol')
+    expect(children[0].assistantCreation!.creationId).not.toBe(children[1].assistantCreation!.creationId)
+
+    expect(await shim(source, 'open-terminal', '--organization-project', 'wrong-project')).toEqual({
+      code: 1, output: expect.stringContaining('--organization-project spawn-project')
+    })
+
+    expect(await shim(source, 'open-claude', '--cwd', projectDir)).toEqual({
+      code: 0, output: expect.stringMatching(/opened.*term-/i)
+    })
+    expect(await shim(source, 'group', '--nodes', children.map(child => child.id).join(','))).toEqual({
+      code: 0, output: expect.stringContaining('grouped 2')
+    })
+    expect(await shim(source, 'sticky', '--create', 'yes', '--node', 'Disposable note', '--text', 'Fixture')).toEqual({
+      code: 0, output: expect.stringContaining('created sticky')
+    })
+  }, 20_000)
+
   it('answers Server Codex promptly, then opens a terminal through the same live endpoint', async () => {
     const codex = await control('open-agent', { agent: 'codex', prompt: 'probe' })
     expect([200, 400]).toContain(codex.status)
@@ -181,15 +265,7 @@ describe.skipIf(!canDriveTmux)('disposable Server canvas-creation liveness', () 
     const link = () => control('link', { to: child.id })
     expect((await link()).reply.error).toContain('not linkable')
 
-    const checkIn = await fetch(`http://127.0.0.1:${hookServer.getPort()}/hook/claude`, {
-      method: 'POST',
-      headers: { 'X-Nodeterm-Hook-Token': hookServer.getToken(),
-        'X-Nodeterm-Node-Token': nodeAuthToken(hookServer.nodeAuthSecretOrNull()!, child.id),
-        'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ nodeId: child.id, payload: JSON.stringify({ hook_event_name: 'Stop',
-        session_id: '2d720929-3513-487a-8333-3f760845eeb9', is_interrupt: false }) })
-    })
-    expect(checkIn.status).toBe(204)
+    await checkIn(child.id)
     expect((await link()).reply).toMatchObject({ ok: true, result: { from: 'source', linked: [child.id] } })
     expect((await control('rename', { node: child.id, title: 'Unpermitted' })).reply.error).toContain('rename-not-owner')
   })

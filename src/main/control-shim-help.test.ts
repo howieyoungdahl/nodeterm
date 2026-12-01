@@ -47,9 +47,10 @@ describe('the control shim answers help locally', () => {
     for (const verb of VERBS_FOR_TEST) expect(out).toContain(verb)
   })
 
-  it('points at the skill for per-verb flags rather than restating them', () => {
-    // Flags are documented once, in the generated bodies. A second copy inside the shim is a second
-    // thing to keep in sync, and the shim is the copy that goes stale on an SSH host until reconnect.
-    expect(run(['help'])).toContain('manage-nodeterm-canvas')
+  it('explains the Server creation defaults and points to the skill for other flags', () => {
+    const help = run(['help'])
+    expect(help).toContain('open-terminal, open-agent and open-claude can omit all creation flags')
+    expect(help).toContain('--creation-id')
+    expect(help).toContain('manage-nodeterm-canvas')
   })
 })

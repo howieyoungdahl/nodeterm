@@ -275,7 +275,7 @@ export function CardModal({ session, columnTitle, board, onChangeBoard, onClose,
                 ? `Open task ${[external.task.task, external.task.taskTitle].filter(Boolean).join(' · ')}`
                 : 'Open workflow board'} ↗</a>
           </div> : <span className="kanban-modal__column">{columnTitle ?? 'Ungrouped'}</span>}
-          <OrganizationBadge organization={session.organization} nodeId={session.id} />
+          <OrganizationBadge organization={session.organization} nodeId={session.id} taskId={session.taskPlanning?.taskId} />
           {!external && <TaskPlanningBadge planning={session.taskPlanning} nodeId={session.id} />}
           {isTerminal && <AccountChip chip={accountChip} />}
           {/* The driving chip, so a user watching a browser card THROUGH the modal is not

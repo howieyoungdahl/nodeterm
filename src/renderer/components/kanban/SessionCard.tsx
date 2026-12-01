@@ -183,7 +183,7 @@ export const SessionCard = memo(function SessionCard({
         />
         <TaskPlanningBadge boardHasStatus planning={session.taskPlanning} nodeId={session.id} />
       </div>}
-      {session.organization && <div className="kanban-card__metarow"><OrganizationBadge organization={session.organization} nodeId={session.id} /></div>}
+      {session.organization && <div className="kanban-card__metarow"><OrganizationBadge organization={session.organization} nodeId={session.id} taskId={planning?.taskId} /></div>}
       {(showStatus || sleeping) && <div className="kanban-card__status">
         <span>Session</span>
         {showStatus && (
