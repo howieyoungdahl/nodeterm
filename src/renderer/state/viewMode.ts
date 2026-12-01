@@ -12,7 +12,7 @@ export const PROJECT_VIEW_KEY = 'nodeterm.projectView'
 
 export const PROJECT_KANBAN_SORT_KEY = 'nodeterm.projectKanbanSort'
 const PROJECT_KANBAN_COLUMNS_KEY = 'nodeterm.projectKanbanColumns'
-const COLUMN_MODES = ['workflow', 'stage', 'canvas'] as const
+const COLUMN_MODES = ['workflow', 'stage', 'canvas', 'lanes'] as const
 export type KanbanColumns = typeof COLUMN_MODES[number]
 export type KanbanSort = 'manual' | 'priority'
 function parseOptions<T extends string>(raw: string | null, allowed: readonly T[]): Record<string, T> {

@@ -5,6 +5,40 @@ import { join } from 'node:path'
 import { createExternalTaskBoard } from './external-task-board'
 
 describe('configured task board', () => {
+  it('rereads local lanes per board read and keeps the task feed independent', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nt-external-lanes-'))
+    try {
+      const laneStatusFile = join(dir, 'lanes.json')
+      const tokenFile = join(dir, 'test-credential')
+      const url = 'https://board.example/view'
+      const tasks = { url, feed: 'https://board.example/feed', tokenFile, laneStatusFile }
+      await writeFile(tokenFile, 'test-only')
+      await writeFile(join(dir, 'external-task-boards.json'), JSON.stringify({ tasks, local: { laneStatusFile } }))
+      const fetchFeed = vi.fn(async () => Response.json({ asOf: new Date().toISOString(), cards: [] }))
+      const read = createExternalTaskBoard(dir, () => new Set(['term-one']), fetchFeed)
+      const offline = createExternalTaskBoard(dir, () => new Set(['term-one']), async () => Response.error())
+      const fresh = {
+        collected_at: new Date().toISOString(),
+        rows: [{ node: 'term-one', state: 'working' }]
+      }
+      await writeFile(laneStatusFile, JSON.stringify({ schema: 1, ...fresh }))
+      expect(await read('local')).toEqual({ available: false, cards: [], laneStatus: fresh })
+      expect(fetchFeed).not.toHaveBeenCalled()
+      expect(await read('tasks')).toEqual({ url, available: true, cards: [], laneStatus: fresh })
+      expect(await offline('tasks')).toEqual({ url, available: false, cards: [], laneStatus: fresh })
+
+      const done = { ...fresh, rows: [{ node: 'term-one', state: 'done' }] }
+      await writeFile(laneStatusFile, JSON.stringify({ schema: 1, ...done }))
+      expect((await read('tasks'))?.laneStatus).toEqual(done)
+      await writeFile(laneStatusFile, '{')
+      expect(await read('tasks')).toEqual({ url, available: true, cards: [] })
+      expect(await read('local')).toBeNull()
+      expect(fetchFeed).toHaveBeenCalledTimes(1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('follows the local featured terminal through handoffs and omits pointers outside the project', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'nt-featured-'))
     try {

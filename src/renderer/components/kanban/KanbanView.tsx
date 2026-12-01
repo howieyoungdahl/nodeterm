@@ -21,6 +21,7 @@ import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
 import { taskBoardMatrix } from '../../lib/taskBoardColumns'
+import { laneBoardColumns, laneCardSummary } from '../../lib/laneBoardColumns'
 import type { ExternalTask } from '@shared/external-task-board'
 import { parseTaskPlanning, TASK_CATEGORIES, type TaskCategory } from '@shared/task-planning'
 import { GitHubIssueCard } from './GitHubIssueCard'
@@ -170,6 +171,8 @@ export const KanbanView = memo(function KanbanView({
   const linkPage = useExternalBoard(s => s.project === projectId && s.available ? s.linkPage : undefined)
   const catalog = useExternalBoard(s => s.project === projectId ? s.columns : null)
   const feedAvailable = useExternalBoard(s => s.project === projectId && s.available)
+  const laneStatus = useExternalBoard(s => s.project === projectId ? s.laneStatus : undefined)
+  const laneRows = useMemo(() => new Map(laneStatus?.rows.map(row => [row.node, row])), [laneStatus])
   const backgroundIds = useExternalBoard(s => s.project === projectId ? s.backgroundNodeIds : NO_BACKGROUND)
   const featured = useExternalBoard(s => s.project === projectId ? s.featuredSession : undefined)
   const externalTasks = useExternalBoard(s => s.project === projectId ? s.tasks : NO_TASKS)
@@ -182,9 +185,15 @@ export const KanbanView = memo(function KanbanView({
   ])), [catalog, placement])
   const preferredColumns = useViewMode(s => s.kanbanColumnsByProject[projectId] ?? 'canvas')
   const setKanbanColumns = useViewMode(s => s.setKanbanColumns)
-  const columnMode = (reading || (workflowBoard && (catalog || !feedAvailable))) && source !== 'github' ? preferredColumns : 'canvas'
+  const showTaskModes = Boolean(workflowBoard && (catalog || !feedAvailable))
+  const preferredModeAvailable = preferredColumns === 'lanes' ? Boolean(laneStatus) || reading : reading || showTaskModes
+  const columnMode = preferredModeAvailable && source !== 'github' ? preferredColumns : 'canvas'
+  const laneMode = columnMode === 'lanes'
+  const taskMode = columnMode === 'workflow' || columnMode === 'stage' ? columnMode : null
+  const laneRecordedAt = laneMode && laneStatus ? new Date(laneStatus.collected_at) : undefined
+  const laneAge = laneRecordedAt ? Date.now() - laneRecordedAt.getTime() : 0
   const canvasSort = useViewMode(s => s.kanbanSortByProject[projectId] ?? 'manual')
-  const sortMode = columnMode === 'canvas' ? canvasSort : 'priority'
+  const sortMode = taskMode ? 'priority' : canvasSort
   const setKanbanSort = useViewMode(s => s.setKanbanSort)
   // One sampled clock for badges, sorting and supporting-session urgency, without a timer.
   const priorityNow = useMemo(() => Date.now(), [board, sessions, sortMode])
@@ -317,7 +326,7 @@ export const KanbanView = memo(function KanbanView({
   const reserved = useMemo(() => new Set([
     ...backgroundCards.map(card => card.id), ...(featuredCard ? [featuredCard.id] : [])
   ]), [backgroundCards, featuredCard])
-  const groupingTasks = columnMode === 'canvas' ? undefined : placement
+  const groupingTasks = taskMode ? placement : undefined
   const taskVisibility = useMemo(() => taskBoardVisibility(
     reserved.size ? sessions.filter(s => !reserved.has(s.id)) : sessions, board, groupingTasks
   ), [sessions, reserved, board, groupingTasks])
@@ -439,7 +448,7 @@ export const KanbanView = memo(function KanbanView({
         if (!card || reserved.has(id) || taskVisibility.hidden.has(id)) return []
         if (workflowBoard) {
           const matchesWorkflow = (entry: KanbanSession) => placement.get(entry.id)?.workflow === workflow
-          const matchesSupport = columnMode === 'canvas' && taskVisibility.supports.get(id)?.some(matchesWorkflow)
+          const matchesSupport = !taskMode && taskVisibility.supports.get(id)?.some(matchesWorkflow)
           return !workflow || matchesWorkflow(card) || matchesSupport ? [card] : []
         }
         const matches = (entry: KanbanSession) => (cardMeta(board, entry.id)?.category ?? parseTaskPlanning(entry.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
@@ -450,13 +459,27 @@ export const KanbanView = memo(function KanbanView({
       if (workflowBoard) return cards.sort((a, b) => groupOrder(a) - groupOrder(b))
       return sortByPriority(cards, card => effectivePriority(cardMeta(board, card.id), card.taskPlanning, priorityNow))
     }
-    if (columnMode !== 'canvas') {
-      return { matrix: taskBoardMatrix(toCards(vis(sessionIds)), placement, catalog ?? { workflows: [], stages: [] }, columnMode, workflow),
+    if (laneMode) {
+      // Every session shows its own lane state here: a supporting session is not folded under its
+      // parent, and the featured and background sessions are not held back, because each is a lane.
+      const own = vis(sessionIds).flatMap((id) => {
+        const card = byId.get(id)
+        if (!card) return []
+        if (workflowBoard) return !workflow || placement.get(id)?.workflow === workflow ? [card] : []
+        return categoryFilter === 'all' ||
+          (cardMeta(board, id)?.category ?? parseTaskPlanning(card.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
+          ? [card] : []
+      })
+      return { matrix: null, lanes: laneBoardColumns(own, laneRows),
+        ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
+    }
+    if (taskMode) {
+      return { matrix: taskBoardMatrix(toCards(vis(sessionIds)), placement, catalog ?? { workflows: [], stages: [] }, taskMode, workflow),
         ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, columnMode])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows])
 
   // Stable column/card plumbing — every handler the memoized columns receive is identity-stable
   // across renders (the column binds its own id; cards bind theirs).
@@ -550,13 +573,14 @@ export const KanbanView = memo(function KanbanView({
         indented={indented}
         onOpenParent={onOpenNode}
         reorderEnabled={columnMode === 'canvas'}
-        linkDrag={Boolean(columnMode !== 'canvas' && linkPage && s.kind === 'terminal' && !externalTasks.has(s.id))}
-        onLinkDrop={columnMode !== 'canvas' && linkPage && externalTasks.has(s.id) ? dropOnTask : undefined}
+        linkDrag={Boolean(taskMode && linkPage && s.kind === 'terminal' && !externalTasks.has(s.id))}
+        onLinkDrop={taskMode && linkPage && externalTasks.has(s.id) ? dropOnTask : undefined}
+        laneSummary={laneMode ? laneCardSummary(laneRows.get(s.id)) : undefined}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
-        supportingSessions={taskVisibility.supports.get(s.id)}
-        urgentSupportingCount={(taskVisibility.supports.get(s.id) ?? []).filter(child => {
+        supportingSessions={laneMode ? undefined : taskVisibility.supports.get(s.id)}
+        urgentSupportingCount={(laneMode ? [] : taskVisibility.supports.get(s.id) ?? []).filter(child => {
           if (workflowBoard) return externalTasks.get(child.id)?.urgent === true
           return effectivePriority(metaOf(child.id), child.taskPlanning, priorityNow) === 'urgent'
         }).length}
@@ -637,7 +661,7 @@ export const KanbanView = memo(function KanbanView({
     return [
       { label: 'Open card', icon: <IconExternal />, onClick: () => setModalNodeId(nodeId) },
       { label: 'Open on canvas', icon: <IconExternal />, onClick: () => onOpenNode(nodeId) },
-      ...(moveTargets.length
+      ...(!laneMode && moveTargets.length
         ? ([{ type: 'submenu', label: columnMode === 'canvas' ? 'Move to' : 'Move to canvas group', icon: <IconSwitch />, children: moveTargets }] as MenuItem[])
         : []),
       ...(linkPage && byId.get(nodeId)?.kind === 'terminal' ? [{
@@ -667,16 +691,24 @@ export const KanbanView = memo(function KanbanView({
       <div className="kanban-header">
         <span className="kanban-header__dot" style={{ background: projectColor }} />
         <span className="kanban-header__name">{projectName}</span>
-        {workflowBoard && (catalog || !feedAvailable) && source !== 'github' && (
+        {(showTaskModes || laneStatus || laneMode) && source !== 'github' && (
           <div className="kanban-board-view" role="group" aria-label="Board view">
             <button type="button" aria-pressed={columnMode === 'canvas'}
               title="Drag cards to arrange your groups" onClick={() => setKanbanColumns(projectId, 'canvas')}>Groups</button>
-            <button type="button" aria-pressed={columnMode === 'workflow'}
-              title="Group by Work Board workflow" onClick={() => setKanbanColumns(projectId, 'workflow')}>Workflow</button>
-            <button type="button" aria-pressed={columnMode === 'stage'}
-              title="Group by Work Board stage" onClick={() => setKanbanColumns(projectId, 'stage')}>Stage</button>
+            {showTaskModes && <>
+              <button type="button" aria-pressed={columnMode === 'workflow'}
+                title="Group by Work Board workflow" onClick={() => setKanbanColumns(projectId, 'workflow')}>Workflow</button>
+              <button type="button" aria-pressed={columnMode === 'stage'}
+                title="Group by Work Board stage" onClick={() => setKanbanColumns(projectId, 'stage')}>Stage</button>
+            </>}
+            {(laneStatus || laneMode) && <button type="button" aria-pressed={laneMode}
+              title="Group by live lane status" onClick={() => setKanbanColumns(projectId, 'lanes')}>Lanes</button>}
           </div>
         )}
+        {laneRecordedAt && <span className="kanban-lanes-as-of">
+          Lanes as of {laneRecordedAt.getHours()}:{String(laneRecordedAt.getMinutes()).padStart(2, '0')}
+          {laneAge > 6 * 60 * 1000 && <span className="kanban-lanes-as-of__warning"> · the lane recorder may have stopped</span>}
+        </span>}
         {workflowBoard && columnMode === 'canvas' && source !== 'github' && (
           <button type="button" className="kanban-header__new-group" onClick={() => {
             const next = addColumn(board, 'New group', nextColumnColor(board))
@@ -795,18 +827,26 @@ export const KanbanView = memo(function KanbanView({
           </div>
         )}
       </div>
-      <div className={columnCards.matrix ? 'kanban-board kanban-board--matrix' : 'kanban-board'}>
-          {columnCards.matrix && columnMode !== 'canvas' ? <>
-            {catalog && <TaskBoardMatrix matrix={columnCards.matrix} columnField={columnMode} renderCards={cards => sessionCards(cards, null)} />}
+      <div className={`kanban-board${laneMode ? ' kanban-board--lanes' : columnCards.matrix ? ' kanban-board--matrix' : ''}`}>
+          {columnCards.lanes && !laneStatus ? (
+            // A remembered Lanes choice with nothing read yet. Seven empty columns would read as
+            // "nobody needs you", so say what is true instead.
+            <p className="kanban-lanes-reading" role="status">Reading lane status…</p>
+          ) : columnCards.lanes ? <div className="kanban-board__columns kanban-board__columns--lanes">
+            {columnCards.lanes.map(column => (
+              <section className="kanban-col" aria-label={column.title} key={column.id}>
+                <div className="kanban-col__header">
+                  <h2 className="kanban-col__title">{column.title}</h2>
+                  <span className="kanban-col__count">{column.cards.length}</span>
+                </div>
+                <div className="kanban-col__cards">{sessionCards(column.cards, null)}</div>
+              </section>
+            ))}
+          </div> : columnCards.matrix && taskMode ? <>
+            {catalog && <TaskBoardMatrix matrix={columnCards.matrix} columnField={taskMode} renderCards={cards => sessionCards(cards, null)} />}
             {columnCards.matrix.unlinked.length > 0 && <section className="kanban-board__other" aria-label={feedAvailable ? 'No linked task' : 'Sessions'}>
               <h2>{feedAvailable ? 'No linked task' : 'Sessions'} <span className="kanban-col__count">{columnCards.matrix.unlinked.length}</span></h2>
               <div className="kanban-board__other-cards">{sessionCards(columnCards.matrix.unlinked, null)}</div>
-            </section>}
-            {issueGroups.length > 0 && <section className="kanban-board__other" aria-label="GitHub issues">
-              <h2>GitHub issues</h2>
-              {issueGroups.map(({ col, lane }) => <div className="kanban-col__issue-group" key={col?.id ?? ''}>
-                <h3>{col?.title ?? 'Ungrouped'}</h3>{lane.cards}{lane.footer}
-              </div>)}
             </section>}
           </> : <div className="kanban-board__columns">
             <KanbanColumn
@@ -839,6 +879,12 @@ export const KanbanView = memo(function KanbanView({
               + Add column
             </button>}
           </div>}
+          {!laneMode && issueGroups.length > 0 && <section className="kanban-board__other" aria-label="GitHub issues">
+            <h2>GitHub issues</h2>
+            {issueGroups.map(({ col, lane }) => <div className="kanban-col__issue-group" key={col?.id ?? ''}>
+              <h3>{col?.title ?? 'Ungrouped'}</h3>{lane.cards}{lane.footer}
+            </div>)}
+          </section>}
       </div>
       {cardMenu && byId.has(cardMenu.nodeId) && (
         <ContextMenu

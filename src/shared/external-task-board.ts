@@ -17,8 +17,25 @@ export interface ExternalTaskColumns {
   stages: string[]
 }
 
+export interface LaneStatusRow {
+  node: string
+  state: 'working' | 'waiting' | 'parked' | 'done' | 'idle'
+  /** The recorder's own verdict that this lane waits on a person. Absent in older files. */
+  needs_person?: boolean
+  reason?: string
+  waiting_on?: string
+  asks?: { key?: string; owner?: string; question?: string; via?: string }[]
+  note?: { state?: string; waiting_on?: string; outcome?: string } | null
+  turn?: { text?: { head?: string } } | null
+}
+
+export interface LaneStatus {
+  collected_at: string
+  rows: LaneStatusRow[]
+}
+
 export interface ExternalTaskBoard {
-  url: string
+  url?: string
   homeUrl?: string
   available: boolean
   cards: ExternalTask[]
@@ -26,4 +43,5 @@ export interface ExternalTaskBoard {
   linkPage?: string
   backgroundNodeIds?: string[]
   featuredSession?: { label: string; nodeId: string | null }
+  laneStatus?: LaneStatus
 }
