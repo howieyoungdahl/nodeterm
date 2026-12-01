@@ -117,10 +117,15 @@ the first row for a terminal wins, at most 500 rows are kept, and an ask whose `
 `earlier` is left out. A missing, malformed or oversized file (over 2 MB) hides the view
 until the next refresh that reads it; it never affects the task feed.
 
-Lanes shows every session the label, workflow and category filters leave visible, in
-fixed read-only columns: Working, Needs you, Waiting, Parked, Done, Idle with no reason
-known, and Not in the lane directory. Until the first lane status arrives, a remembered
-Lanes choice shows "Reading lane status…" in place of the columns.
+Lanes shows every lane the label, workflow and category filters leave visible, in six
+fixed read-only columns: Working, Needs you, Waiting, Parked, Done, and Idle with no
+reason known. An agent's terminal the file does not list (a provider the recorder cannot
+see, or a terminal newer than its last pass) is placed by the status its own badge shows:
+working or running under Working, waiting or blocked under Needs you, anything else under
+Idle, with "Not in the lane record yet" on the card. A terminal with no agent, a note or a
+browser is not a lane: it stays in Groups, and the header says how many there are. Until
+the first lane status arrives, a remembered Lanes choice shows "Reading lane status…" in
+place of the columns.
 A waiting lane is in Needs you only when its `needs_person` is `true`. A supporting
 session appears as its own card here, and so do the featured and background sessions,
 because each is a lane. Dragging does nothing and the groups are left as they were. The
