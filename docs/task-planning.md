@@ -103,6 +103,34 @@ example `{"nodeIdFile":"/path/to/job.json","nodeIdField":"worker"}`. The button
 opens a list on Kanban and shows or hides the terminals in place on the canvas.
 The featured terminal keeps its own button if both roles point to it.
 
+To add a **Lanes** view beside Groups, Workflow and Stage, set an absolute
+`laneStatusFile` in the project's server configuration. It names a JSON file that a
+recorder on the host rewrites, by rename, with what each agent terminal is doing. The
+file has `"schema": 1`, an ISO `collected_at`, and `rows`. A row needs a `node` (the
+terminal ID) and a `state`: `working`, `waiting`, `parked`, `done` or `idle`. Any other
+state reads as idle. The board also reads these optional fields and no others:
+`needs_person` (a boolean: the recorder's own verdict that the lane waits on a person),
+`reason`, `waiting_on`, `asks` (`key`, `owner`, `question`, `via`; the first five),
+`note` (`state`, `waiting_on`, `outcome`) and `turn.text.head`. Every string is cut to
+300 characters and shown as text. Rows for terminals outside the project are dropped,
+the first row for a terminal wins, at most 500 rows are kept, and an ask whose `via` is
+`earlier` is left out. A missing, malformed or oversized file (over 2 MB) hides the view
+until the next refresh that reads it; it never affects the task feed.
+
+Lanes shows every session the label, workflow and category filters leave visible, in
+fixed read-only columns: Working, Needs you, Waiting, Parked, Done, Idle with no reason
+known, and Not in the lane directory. Until the first lane status arrives, a remembered
+Lanes choice shows "Reading lane status…" in place of the columns.
+A waiting lane is in Needs you only when its `needs_person` is `true`. A supporting
+session appears as its own card here, and so do the featured and background sessions,
+because each is a lane. Dragging does nothing and the groups are left as they were. The
+header shows when the file was recorded and says so when that is over six minutes ago.
+After a failed refresh the last lane status stays on screen with its own time.
+
+A project entry may carry `laneStatusFile` with no `url`. It is then served for the
+Lanes view and for `featuredSession` and `backgroundSessions`, with no task feed.
+Without a `url` and without a readable lane status file the project has no board entry.
+
 Terminal cards open full size with comments collapsed until you choose a layout.
 **Restore size** returns to a resizable window. The comments button opens the activity panel.
 The browser remembers explicit size and panel choices.

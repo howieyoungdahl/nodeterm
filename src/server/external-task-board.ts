@@ -4,16 +4,18 @@ import { hostname } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { isSafeNodeId, NODE_ID_MAX } from '../shared/safe-id'
 import type { ExternalTask, ExternalTaskBoard, ExternalTaskColumns } from '../shared/external-task-board'
+import { readLaneStatus } from './lane-status'
 
 interface NodePointer {
   nodeIdFile: string
   nodeIdField?: string
 }
 interface BoardConfig {
-  url: string
+  url?: string
   homeUrl?: string
-  feed: string
-  tokenFile: string
+  feed?: string
+  tokenFile?: string
+  laneStatusFile?: string
   featuredSession?: NodePointer & { label: string }
   backgroundSessions?: NodePointer[]
 }
@@ -97,7 +99,9 @@ export function createExternalTaskBoard(
 ) {
   type Snapshot = Pick<ExternalTaskBoard, 'cards' | 'columns' | 'linkPage'>
   const cache = new Map<string, { signature: string; until: number; feed: Promise<Snapshot> }>()
-  async function load(config: BoardConfig): Promise<Snapshot> {
+  async function load(config: BoardConfig & { url: string }): Promise<Snapshot> {
+    if (typeof config.feed !== 'string' || typeof config.tokenFile !== 'string')
+      throw new Error('Invalid task board feed')
     const endpoint = secureUrl(config.feed)
     if (endpoint.origin !== secureUrl(config.url).origin || !isAbsolute(config.tokenFile))
       throw new Error('Invalid task board feed')
@@ -145,23 +149,29 @@ export function createExternalTaskBoard(
       const configs = JSON.parse(await readFile(join(dataDir, 'external-task-boards.json'), 'utf8'))
       if (!Object.hasOwn(configs, projectId)) return null
       config = configs[projectId]
-      secureUrl(config.url)
+      if (config.url !== undefined) secureUrl(config.url)
+      else if (typeof config.laneStatusFile !== 'string' || !isAbsolute(config.laneStatusFile)) return null
     } catch {
       return null
     }
-    const links: Pick<ExternalTaskBoard, 'url' | 'homeUrl'> = { url: config.url }
+    const links: Pick<ExternalTaskBoard, 'url' | 'homeUrl'> = config.url ? { url: config.url } : {}
     if (bounded(config.homeUrl, 4096)) {
       try { links.homeUrl = secureUrl(config.homeUrl).href } catch { /* Keep the dashboard link. */ }
     }
-    let roles: Pick<ExternalTaskBoard, 'featuredSession' | 'backgroundNodeIds'> = {}
+    let local: Pick<ExternalTaskBoard, 'featuredSession' | 'backgroundNodeIds' | 'laneStatus'> = {}
     try {
       const ids = nodesFor(projectId)
       if (!ids) return null
-      roles = await readSessionRoles(config, ids)
-      const signature = JSON.stringify(config)
+      const [roles, laneStatus] = await Promise.all([
+        readSessionRoles(config, ids), readLaneStatus(config.laneStatusFile, ids)
+      ])
+      local = laneStatus ? { ...roles, laneStatus } : roles
+      if (config.url === undefined) return laneStatus ? { available: false, cards: [], ...local } : null
+      const { laneStatusFile: _laneStatusFile, ...taskConfig } = config
+      const signature = JSON.stringify(taskConfig)
       let entry = cache.get(projectId)
       if (!entry || entry.signature !== signature || Date.now() >= entry.until) {
-        entry = { signature, until: Date.now() + 15000, feed: load(config) }
+        entry = { signature, until: Date.now() + 15000, feed: load({ ...taskConfig, url: config.url }) }
         cache.set(projectId, entry)
       }
       const snapshot = await entry.feed
@@ -180,9 +190,9 @@ export function createExternalTaskBoard(
           reason: c.reason,
           priority: c.priority
         }))
-      return { ...snapshot, ...links, available: true, cards, ...roles }
+      return { ...snapshot, ...links, ...local, available: true, cards }
     } catch {
-      return { ...links, available: false, cards: [], ...roles }
+      return { ...links, ...local, available: false, cards: [] }
     }
   }
 }

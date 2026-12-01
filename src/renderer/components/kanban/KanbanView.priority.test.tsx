@@ -136,3 +136,137 @@ it('groups native cards by the live task field and preserves saved canvas assign
     act(() => { useExternalBoard.setState(previous); useProjects.setState({ activeProjectId: previousProject }) })
   }
 })
+
+it('restores a project’s Lanes selection, falls back to Groups, and keeps group bytes intact after a drag', () => {
+  const project = 'lanes-view-test'
+  const previousBoard = useExternalBoard.getState()
+  const previousProject = useProjects.getState().activeProjectId
+  const previousView = useViewMode.getState().kanbanColumnsByProject
+  const previousStorage = localStorage.getItem('nodeterm.projectKanbanColumns')
+  const board: ProjectKanban = {
+    columns: [{ id: 'ops', title: 'Ops', color: '#fff' }],
+    assignments: [{ nodeId: 'working', columnId: 'ops' }],
+    manualAssignments: { working: true }
+  }
+  const original = JSON.stringify(board)
+  let saved = original
+  const onChange = vi.fn((next: ProjectKanban) => { saved = JSON.stringify(next) })
+  const onModalNodeChange = vi.fn()
+  const summary = '<img src=x onerror="alert(1)"> A very long synthetic lane summary'
+  const collected_at = new Date(2020, 0, 1, 9, 5).toISOString()
+  const boardModeButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.kanban-board-view button')]
+  const select = (mode: string) => act(() => boardModeButtons().find(button => button.textContent === mode)!.click())
+  const card = (id: string) => host.querySelector(`[data-node-id="${id}"]`)!
+  const drag = (target: Element, type: string, dataTransfer: object) => {
+    const event = new Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+    act(() => { target.dispatchEvent(event) })
+    return event
+  }
+
+  try {
+    const sessions = [{ ...session('working'), kind: 'terminal' as const }, { ...session('waiting'), kind: 'terminal' as const },
+      { ...session('featured'), kind: 'terminal' as const },
+      { ...session('lead'), kind: 'terminal' as const, taskPlanning: defaultTaskPlanning('lead-task-1234', 'implementation') },
+      { ...session('helper'), kind: 'terminal' as const, taskPlanning: { ...defaultTaskPlanning('helper-task-1234', 'research'),
+        relationship: 'support' as const, parentTaskId: 'lead-task-1234' } }]
+    // The card menu measures itself. The test DOM has nothing to measure with.
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const menuText = (id: string) => {
+      act(() => { card(id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })) })
+      const text = document.body.textContent ?? ''
+      act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      return text
+    }
+    act(() => {
+      useProjects.setState({ activeProjectId: project })
+      useViewMode.setState({ kanbanColumnsByProject: { [project]: 'lanes' } })
+      useExternalBoard.setState({
+        project, url: 'https://example.test/board', available: true, linkPage: 'https://example.test/link',
+        columns: { workflows: ['Ops'], stages: ['Waiting'] },
+        tasks: new Map([['waiting', { nodeId: 'waiting', task: 'W-1', workflow: 'Ops', stage: 'Waiting', urgency: null, reason: null, priority: null }]]),
+        featuredSession: { label: 'Current', nodeId: 'featured' },
+        laneStatus: undefined
+      })
+      root.render(<KanbanView {...props} sessions={sessions} board={board} onChange={onChange} onModalNodeChange={onModalNodeChange} />)
+    })
+    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Groups', 'Workflow', 'Stage'])
+    expect(boardModeButtons()[0].getAttribute('aria-pressed')).toBe('true')
+    expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
+    // The featured session is held out of the groups, and a card can be moved between them.
+    expect(host.querySelector('[data-node-id="featured"]')).toBeNull()
+    // A supporting session is folded into its lead's card.
+    expect(card('lead').textContent).toContain('1 supporting sessions')
+    expect(host.querySelector('[data-node-id="helper"]')).toBeNull()
+    expect(menuText('working')).toContain('Move to')
+
+    act(() => useExternalBoard.setState({ laneStatus: { collected_at, rows: [
+      { node: 'working', state: 'working', turn: { text: { head: summary } } },
+      { node: 'waiting', state: 'waiting', waiting_on: 'a build queue' },
+      { node: 'featured', state: 'done' },
+      { node: 'lead', state: 'working' },
+      { node: 'helper', state: 'waiting', needs_person: true, waiting_on: 'an answer' }
+    ] } }))
+    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Groups', 'Workflow', 'Stage', 'Lanes'])
+    expect(boardModeButtons()[3].getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('Lanes as of 9:05')
+    expect(host.textContent).toContain('the lane recorder may have stopped')
+    expect(card('working').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
+    expect(card('waiting').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Waiting')
+    // Every session is a lane: the featured one sits in its own state's column, and nothing can be moved here.
+    expect(card('featured').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Done')
+    // A supporting session that needs a person must not hide inside its lead's card.
+    expect(card('helper').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
+    expect(card('lead').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
+    expect(card('lead').textContent).not.toContain('supporting sessions')
+    expect(host.querySelectorAll('[data-node-id="helper"]')).toHaveLength(1)
+    expect(menuText('working')).not.toContain('Move to')
+    const line = card('working').querySelector('.kanban-card__lane-summary')
+    expect(line?.textContent).toBe(summary)
+    expect(line?.getAttribute('title')).toBe(summary)
+    expect(line?.querySelector('img')).toBeNull()
+
+    const transfer = { setData: vi.fn(), types: ['application/x-nodeterm-task-link'] }
+    expect(card('working').getAttribute('draggable')).toBe('false')
+    expect(drag(card('working'), 'dragstart', transfer).defaultPrevented).toBe(true)
+    drag(card('waiting'), 'dragover', transfer)
+    drag(card('waiting'), 'drop', transfer)
+    drag(card('waiting').closest('.kanban-col')!, 'drop', transfer)
+    drag(card('working'), 'dragend', transfer)
+    expect(transfer.setData).not.toHaveBeenCalled()
+    expect(onChange).not.toHaveBeenCalled()
+    expect(saved).toBe(original)
+    expect(JSON.stringify(board)).toBe(original)
+
+    act(() => (card('working').querySelector('.kanban-card__title') as HTMLButtonElement).click())
+    expect(onModalNodeChange).toHaveBeenLastCalledWith('working')
+    select('Groups')
+    expect(card('working').getAttribute('draggable')).toBe('true')
+    expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
+    expect(card('working').querySelector('.kanban-card__lane-summary')).toBeNull()
+    select('Lanes')
+    expect(JSON.parse(localStorage.getItem('nodeterm.projectKanbanColumns')!)[project]).toBe('lanes')
+
+    // A remembered Lanes choice with nothing read yet says so, instead of drawing seven empty columns.
+    act(() => useExternalBoard.setState({ laneStatus: undefined, reading: true }))
+    expect(host.querySelector('.kanban-lanes-reading')?.textContent).toBe('Reading lane status…')
+    expect(host.querySelector('.kanban-board__columns--lanes')).toBeNull()
+    expect(boardModeButtons().map(button => button.textContent)).toContain('Groups')
+    act(() => useExternalBoard.setState({ reading: false }))
+    expect(host.querySelector('.kanban-lanes-reading')).toBeNull()
+
+    act(() => useExternalBoard.setState({ project: 'another-project' }))
+    expect(host.querySelector('.kanban-board__columns--lanes')).toBeNull()
+    expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
+    expect(useViewMode.getState().kanbanColumnsByProject[project]).toBe('lanes')
+  } finally {
+    act(() => {
+      useExternalBoard.setState(previousBoard)
+      useProjects.setState({ activeProjectId: previousProject })
+      useViewMode.setState({ kanbanColumnsByProject: previousView })
+    })
+    if (previousStorage === null) localStorage.removeItem('nodeterm.projectKanbanColumns')
+    else localStorage.setItem('nodeterm.projectKanbanColumns', previousStorage)
+    vi.unstubAllGlobals()
+  }
+})

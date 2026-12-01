@@ -8756,6 +8756,13 @@ button.group-node__setup:disabled {
   font-size: 12px;
   color: rgba(var(--tint-rgb), 0.4);
 }
+.kanban-board__columns--lanes .kanban-col__header,
+.kanban-board__columns--lanes .kanban-col__title { cursor: default; }
+.kanban-board__columns--lanes .kanban-col__title { margin: 0; }
+.kanban-board__columns--lanes .kanban-col__cards { padding-bottom: 10px; }
+.kanban-lanes-as-of { color: var(--muted); font-size: 11px; }
+.kanban-lanes-as-of__warning { color: var(--warn); }
+.kanban-lanes-reading { color: var(--muted); padding: 24px 16px; }
 .kanban-board-view {
   display: inline-flex;
   gap: 2px;
@@ -8812,6 +8819,8 @@ button.group-node__setup:disabled {
 .kanban-board--matrix {
   --kanban-row-width: 112px;
   --kanban-column-width: 202px;
+}
+.kanban-board--matrix, .kanban-board--lanes {
   overflow: auto;
 }
 .kanban-matrix {
@@ -8932,6 +8941,14 @@ button.group-node__setup:disabled {
 }
 .kanban-card__row > .kanban-card__nodedot {
   margin-top: 5px; /* optically centers the dot on the first title line */
+}
+.kanban-card__lane-summary {
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
 }
 .kanban-card__status {
   display: flex;
