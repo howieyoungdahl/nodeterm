@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { KanbanView, type KanbanSession } from './KanbanView'
+import { useAgentStatus } from '../../state/agentStatus'
 import { useViewMode } from '../../state/viewMode'
 import { useGitHubIssues } from '../../state/githubIssues'
 import type { GitHubIssueCardView } from '@shared/github-issues'
@@ -169,7 +170,11 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
       { ...session('featured'), kind: 'terminal' as const },
       { ...session('lead'), kind: 'terminal' as const, taskPlanning: defaultTaskPlanning('lead-task-1234', 'implementation') },
       { ...session('helper'), kind: 'terminal' as const, taskPlanning: { ...defaultTaskPlanning('helper-task-1234', 'research'),
-        relationship: 'support' as const, parentTaskId: 'lead-task-1234' } }]
+        relationship: 'support' as const, parentTaskId: 'lead-task-1234' } },
+      // The recorder lists neither of these. One is an agent this app can see asking for an answer, the other a bare shell.
+      { ...session('unseen-agent'), kind: 'terminal' as const, agentId: 'claude' },
+      { ...session('plain-shell'), kind: 'terminal' as const }]
+    act(() => useAgentStatus.setState({ byId: { 'unseen-agent': { state: 'blocked', stateAt: Date.now(), unread: false } } }))
     // The card menu measures itself. The test DOM has nothing to measure with.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     const menuText = (id: string) => {
@@ -220,6 +225,16 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
     expect(card('lead').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(card('lead').textContent).not.toContain('supporting sessions')
     expect(host.querySelectorAll('[data-node-id="helper"]')).toHaveLength(1)
+    // No catch-all column. An agent the recorder cannot see goes by its own badge, and says its detail is missing.
+    expect([...host.querySelectorAll('.kanban-board__columns--lanes .kanban-col')].map(column => column.getAttribute('aria-label'))).toEqual(
+      ['Working', 'Needs you', 'Waiting', 'Parked', 'Done', 'Idle, no reason known'])
+    expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
+    expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Not in the lane record yet')
+    // A bare shell is not a lane: it is left to Groups and counted, never dropped without a word.
+    expect(host.querySelector('[data-node-id="plain-shell"]')).toBeNull()
+    expect(host.querySelector('.kanban-lanes-as-of')?.textContent).toContain('1 card that is not an agent is in Groups')
+    act(() => useAgentStatus.setState({ byId: { 'unseen-agent': { state: 'working', stateAt: Date.now(), unread: false } } }))
+    expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(menuText('working')).not.toContain('Move to')
     const line = card('working').querySelector('.kanban-card__lane-summary')
     expect(line?.textContent).toBe(summary)
@@ -244,6 +259,8 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
     expect(card('working').getAttribute('draggable')).toBe('true')
     expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
     expect(card('working').querySelector('.kanban-card__lane-summary')).toBeNull()
+    expect(host.querySelector('[data-node-id="plain-shell"]')).not.toBeNull()
+    expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')).toBeNull()
     select('Lanes')
     expect(JSON.parse(localStorage.getItem('nodeterm.projectKanbanColumns')!)[project]).toBe('lanes')
 
@@ -268,5 +285,6 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
     if (previousStorage === null) localStorage.removeItem('nodeterm.projectKanbanColumns')
     else localStorage.setItem('nodeterm.projectKanbanColumns', previousStorage)
     vi.unstubAllGlobals()
+    useAgentStatus.setState({ byId: {} })
   }
 })

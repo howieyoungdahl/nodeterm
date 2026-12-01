@@ -21,7 +21,8 @@ import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
 import { taskBoardMatrix } from '../../lib/taskBoardColumns'
-import { laneBoardColumns, laneCardSummary } from '../../lib/laneBoardColumns'
+import { LIVE_LANE_SUMMARY, laneBoardColumns, laneCardSummary, liveLane, type LiveLane } from '../../lib/laneBoardColumns'
+import { statusViewFor } from '../../lib/nodeStatusView'
 import type { ExternalTask } from '@shared/external-task-board'
 import { parseTaskPlanning, TASK_CATEGORIES, type TaskCategory } from '@shared/task-planning'
 import { GitHubIssueCard } from './GitHubIssueCard'
@@ -32,6 +33,7 @@ import { IconAgent, IconExternal, IconNote, IconSwitch, IconTerminal, IconTrash,
 import type { GitHubIssueCardView } from '@shared/github-issues'
 import { useGitHubIssues } from '../../state/githubIssues'
 import { useAgentStatus } from '../../state/agentStatus'
+import { useShallow } from 'zustand/react/shallow'
 import { useSession } from '../../session/session'
 import { KanbanSourceFilter, type KanbanSource } from './KanbanSourceFilter'
 import { GitHubIssueSummaryModal } from './GitHubIssueSummaryModal'
@@ -191,6 +193,20 @@ export const KanbanView = memo(function KanbanView({
   const laneMode = columnMode === 'lanes'
   const taskMode = columnMode === 'workflow' || columnMode === 'stage' ? columnMode : null
   const laneRecordedAt = laneMode && laneStatus ? new Date(laneStatus.collected_at) : undefined
+  // An agent's card the recorder does not list still belongs on this board: it goes by the status
+  // its own badge shows. The selector returns one short word per such card and is compared
+  // shallowly, so the board re-renders when a card changes lane, not on every hook event.
+  const liveLanes = useAgentStatus(useShallow((s): Record<string, LiveLane> => {
+    const lanes: Record<string, LiveLane> = {}
+    if (!laneMode) return lanes
+    for (const session of sessions) {
+      if (session.kind !== 'terminal' || laneRows.has(session.id)) continue
+      const status = s.byId[session.id]
+      if (!session.agentId && !status?.antigravity?.active) continue
+      lanes[session.id] = liveLane(statusViewFor(status, Date.now()).kind)
+    }
+    return lanes
+  }))
   const laneAge = laneRecordedAt ? Date.now() - laneRecordedAt.getTime() : 0
   const canvasSort = useViewMode(s => s.kanbanSortByProject[projectId] ?? 'manual')
   const sortMode = taskMode ? 'priority' : canvasSort
@@ -470,7 +486,8 @@ export const KanbanView = memo(function KanbanView({
           (cardMeta(board, id)?.category ?? parseTaskPlanning(card.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
           ? [card] : []
       })
-      return { matrix: null, lanes: laneBoardColumns(own, laneRows),
+      const placed = laneBoardColumns(own, laneRows, liveLanes)
+      return { matrix: null, lanes: placed.columns, notLanes: placed.notLanes,
         ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
     }
     if (taskMode) {
@@ -479,7 +496,7 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes])
 
   // Stable column/card plumbing — every handler the memoized columns receive is identity-stable
   // across renders (the column binds its own id; cards bind theirs).
@@ -575,7 +592,8 @@ export const KanbanView = memo(function KanbanView({
         reorderEnabled={columnMode === 'canvas'}
         linkDrag={Boolean(taskMode && linkPage && s.kind === 'terminal' && !externalTasks.has(s.id))}
         onLinkDrop={taskMode && linkPage && externalTasks.has(s.id) ? dropOnTask : undefined}
-        laneSummary={laneMode ? laneCardSummary(laneRows.get(s.id)) : undefined}
+        laneSummary={!laneMode ? undefined : laneRows.has(s.id) ? laneCardSummary(laneRows.get(s.id))
+          : Object.hasOwn(liveLanes, s.id) ? LIVE_LANE_SUMMARY : undefined}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
@@ -708,6 +726,9 @@ export const KanbanView = memo(function KanbanView({
         {laneRecordedAt && <span className="kanban-lanes-as-of">
           Lanes as of {laneRecordedAt.getHours()}:{String(laneRecordedAt.getMinutes()).padStart(2, '0')}
           {laneAge > 6 * 60 * 1000 && <span className="kanban-lanes-as-of__warning"> · the lane recorder may have stopped</span>}
+          {columnCards.notLanes ? <span title="Plain terminals, notes and browsers are not lanes. They are in Groups.">
+            {' '}· {columnCards.notLanes} {columnCards.notLanes === 1 ? 'card that is not an agent is' : 'cards that are not agents are'} in Groups
+          </span> : null}
         </span>}
         {workflowBoard && columnMode === 'canvas' && source !== 'github' && (
           <button type="button" className="kanban-header__new-group" onClick={() => {
