@@ -58,8 +58,8 @@ it('shows the linked workflow and urgency and clears the badge if the task becom
     expect(host.querySelector('.task-planning-timing')?.getAttribute('title')).toBe('Due tomorrow')
     expect(host.querySelector('.task-planning-rank')?.textContent).toBe('P2')
     act(() => useExternalBoard.setState({ tasks: new Map() }))
-    expect(host.textContent).toContain('No verified task link')
-    expect(host.textContent).not.toMatch(/needs classification|medium/i)
+    expect(host.querySelector('.task-planning-facts')).toBeNull()
+    expect(host.textContent).not.toMatch(/no verified task link|needs classification|medium/i)
   } finally {
     act(() => { useExternalBoard.setState(original); useProjects.setState(projectState) })
   }

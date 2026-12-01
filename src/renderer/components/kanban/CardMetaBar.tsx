@@ -71,9 +71,9 @@ export function CardMetaBar({ nodeId, board, onChange, external }: CardMetaBarPr
       {external?.manageUrl && <a href={external.manageUrl} target="_blank" rel="noreferrer">
         {task?.manual ? 'Change manual task link…' : 'Link to task…'}
       </a>}
-      {external && <dl className="kanban-meta__task" aria-label="Work Board task details">
+      {external && (task || !external.available) && <dl className="kanban-meta__task" aria-label="Work Board task details">
         <div><dt>{task ? 'Workflow' : 'Work board'}</dt><dd>{task ? task.workflow ?? 'Unassigned workflow' :
-          external.available ? 'No verified task link' : 'Work board unavailable'}</dd></div>
+          'Work board unavailable'}</dd></div>
         {task && <>
           <div><dt>Stage</dt><dd>{task.stage}</dd></div>
           <div><dt>Urgency</dt><dd>{task.urgency ?? 'Unassigned'}</dd>
