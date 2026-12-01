@@ -53,6 +53,7 @@ import {
   type WorkspaceApi,
   type WorkspaceSaveAck,
   AgentStatusSnapshot,
+  type AntigravityPane,
   type PaneEvidence
 } from '@shared/types'
 import type { LayoutPlan } from '@shared/canvas-layout'
@@ -311,7 +312,7 @@ export function buildRealApi(
     // shell yet" and gives up on its own deadline.
     paneCommand: (persistKey) =>
       client.request(IPC.ptyPaneCommand, persistKey).catch(() => null) as Promise<string | null>,
-    antigravityPanes: () => client.request(IPC.ptyAntigravityPanes) as Promise<string[]>,
+    antigravityPanes: () => client.request(IPC.ptyAntigravityPanes) as Promise<Array<AntigravityPane | string>>,
     terminateForeground: (persistKey, expectedAgentId) =>
       client.request(IPC.ptyTerminateForeground, persistKey, expectedAgentId).catch(() => false) as Promise<boolean>,
     readSessionName: (sessionId, accountId, agentId) =>

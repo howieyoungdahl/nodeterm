@@ -963,8 +963,9 @@ export interface PtyApi {
    *  node persistKey. null when it is unknown — no session, no tmux, or the query failed — which
    *  callers must read as "not observed", never as evidence of a particular command. */
   paneCommand(persistKey: string): Promise<string | null>
-  /** Node ids whose local tmux foreground command is Antigravity. Read-only display evidence. */
-  antigravityPanes?(): Promise<string[]>
+  /** Panes whose local tmux foreground command is Antigravity, with what the CLI's own local files
+   *  say about the turn and model. Read-only display evidence. An older host returns bare ids. */
+  antigravityPanes?(): Promise<Array<AntigravityPane | string>>
   /** Terminate the foreground process group in a node's pane. Returns false when the pane/process
    *  cannot be safely identified; it never kills the pane's login shell. When `expectedAgentId` is
    *  given, the kill happens only if that harness actually owns the foreground group (argv-verified)
@@ -3362,4 +3363,18 @@ export interface NodeTerminalApi {
   agentMessage: {
     deliver(req: AgentMessageDeliverRequest): Promise<AgentMessageReply>
   }
+}
+
+/** The turn of a foreground Antigravity conversation, read from its local step log. */
+export type AntigravityTurn = 'working' | 'waiting' | 'idle'
+
+/** One pane whose foreground command is Antigravity. Every field but `nodeId` is optional evidence. */
+export interface AntigravityPane {
+  nodeId: string
+  conversationId?: string
+  turn?: AntigravityTurn
+  /** The model id of the newest generation, e.g. `gemini-4-neon-xhigh`. */
+  model?: string
+  /** That id written as the chips write models, e.g. `Neon 4 xhigh`. */
+  modelLabel?: string
 }

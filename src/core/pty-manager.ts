@@ -8,8 +8,10 @@ import * as pty from 'node-pty'
 import { IPC } from '../shared/ipc'
 import { safeSessionProgram } from '../shared/node-exec'
 import { REF_MAX_LEN } from '../shared/presence'
+import { describeAntigravityPane } from './antigravity-session'
 import {
   DEFAULT_SETTINGS,
+  type AntigravityPane,
   type PaneCursor,
   type PtyCreateOptions,
   type PtyCreateResult,
@@ -4532,18 +4534,21 @@ export class PtyManager {
 
   /** One read of our tmux socket. The active pane of the active window is the same pane
    * targeted by paneCommand. Foreground presence says the CLI is running, not that a turn is busy. */
-  async listAntigravityPanes(): Promise<string[]> {
+  async listAntigravityPanes(): Promise<AntigravityPane[]> {
     if (!this.tmuxPath) return []
     try {
-      const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}'
+      const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'
       const { stdout } = await runAsync(this.tmuxPath, ['-L', TMUX_SOCKET, 'list-panes', '-a', '-F', format],
         { timeout: PROBE_TIMEOUT_MS })
-      return stdout.split('\n').flatMap(line => {
-        const [session, windowActive, paneActive, dead, command] = line.trim().split('|')
+      const panes = stdout.split('\n').flatMap(line => {
+        const [session, windowActive, paneActive, dead, command, pid] = line.trim().split('|')
         return isSessionName(session) && windowActive === '1' && paneActive === '1' && dead === '0' && command === 'agy'
-          ? [session.slice(3)]
+          ? [{ nodeId: session.slice(3), pid: Number(pid) }]
           : []
       })
+      // The turn and model come from Antigravity's own local files; a pane they cannot be read
+      // for still reports the foreground fact it always did.
+      return await Promise.all(panes.map(p => describeAntigravityPane(p.nodeId, p.pid).catch(() => ({ nodeId: p.nodeId }))))
     } catch {
       return []
     }
