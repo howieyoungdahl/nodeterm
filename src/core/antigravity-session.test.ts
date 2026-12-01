@@ -20,14 +20,15 @@ function genMetadata(model: string): Uint8Array {
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recursive: true, force: true }))) })
 
-async function conversation(steps: Array<[number, number]>, model?: string): Promise<string> {
+async function conversation(steps: Array<[number, number, string?]>, model?: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'nt-agy-'))
   dirs.push(dir)
   const path = join(dir, 'conversation.db')
   const db = new DatabaseSync(path)
   db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)')
   db.exec('CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0)')
-  steps.forEach(([type, status], idx) => db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(idx, type, status))
+  steps.forEach(([type, status, payload], idx) => db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)')
+    .run(idx, type, status, payload === undefined ? null : Uint8Array.from([0x0a, 0x00, ...new TextEncoder().encode(payload)])))
   if (model) db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(genMetadata(model))
   db.close()
   return path
@@ -49,6 +50,27 @@ it('keeps a turn working while a step runs, including a background command after
   expect(turnFromSteps([{ type: 14, status: 3 }, { type: 132, status: 9 }])).toBe('waiting')
   expect(turnFromSteps([{ type: 14, status: 3 }, { type: 132, status: 6 }])).toBe('idle')
   expect(turnFromSteps([])).toBeNull()
+})
+
+// How neongrindapproval's conversation ended on 2026-12-01: the usage limit refused the next step,
+// a background command then finished (SYSTEM_MESSAGE 101), the CLI tried again and was refused
+// again. Every step is DONE, so this read as a finished tool call: WORKING for hours.
+const QUOTA = 'RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h8m20s.'
+
+it('reads a turn the usage limit stopped as limit, and any other trailing error as over', async () => {
+  const stopped = await conversation([[14, 3], [15, 3], [132, 3], [17, 3, QUOTA], [101, 3, 'Task finished'], [17, 3, QUOTA]])
+  expect((await readConversation(stopped)).turn).toBe('limit')
+  // The limit outranks a command a background task left running: the model cannot take its next step.
+  expect(turnFromSteps([{ type: 14, status: 3 }, { type: 21, status: 2 }, { type: 17, status: 3, quota: true }])).toBe('limit')
+  const failed = await conversation([[14, 3], [132, 3], [17, 3, 'INTERNAL (code 500): stream reset']])
+  expect((await readConversation(failed)).turn).toBe('idle')
+})
+
+it('reads the CLI waking after a limit as working again', async () => {
+  // A background command finished after the refusal: the CLI is asking the model again.
+  expect((await readConversation(await conversation([[14, 3], [17, 3, QUOTA], [101, 3, 'Task finished']]))).turn).toBe('working')
+  // It answered: the turn is over, not limited.
+  expect((await readConversation(await conversation([[14, 3], [17, 3, QUOTA], [101, 3, 'Task finished'], [15, 3]]))).turn).toBe('idle')
 })
 
 it('reports nothing it cannot read', async () => {

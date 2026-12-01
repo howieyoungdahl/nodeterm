@@ -1725,6 +1725,12 @@ button.card-role-chip {
   animation: nt-pulse 1.1s ease-in-out infinite;
 }
 
+/* Limit: the provider refused the next step on its usage limit. Amber, not red: nothing the
+   operator can answer, but the agent will not move on its own. */
+.nt-status--limited {
+  color: var(--warn);
+}
+
 /* Failed: proven, not guessed — the session was working and its terminal session is gone. */
 .nt-status--failed {
   color: var(--danger);
