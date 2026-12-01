@@ -10,40 +10,57 @@ import { geminiWindowFor } from './model-window'
 //     conversation.
 //   * `<home>/conversations/<conversation>.db`, a SQLite file with one row per step. `step_type`
 //     and `status` are the CLI's own CortexStepType / CortexStepStatus enums, read from the
-//     descriptors embedded in agy 1.5.21 (USER_INPUT=14, PLANNER_RESPONSE=15; PENDING=1,
-//     RUNNING=2, DONE=3, CANCELED=6, ERROR=7, GENERATING=8, WAITING=9, QUEUED=11,
-//     INTERRUPTED=12). Each `gen_metadata` row records the model id of one generation in field
-//     3 → 28 (for example `gemini-4-neon-xhigh`) and the request's token counts in field 1 → 4:
+//     descriptors embedded in agy 1.5.21 (USER_INPUT=14, PLANNER_RESPONSE=15, ERROR_MESSAGE=17,
+//     SYSTEM_MESSAGE=101; PENDING=1, RUNNING=2, DONE=3, CANCELED=6, ERROR=7, GENERATING=8,
+//     WAITING=9, QUEUED=11, INTERRUPTED=12). Each `gen_metadata` row records the model id of one
+//     generation in field 3 → 28 (for example `gemini-4-neon-xhigh`) and the request's token counts in field 1 → 4:
 //     2 = uncached input and 5 = cached input. Matched against `agy -p --output-format json`
 //     on 2026-12-01: a one-turn conversation's row held 2=17561, 3=1453 (output), 9=1386
 //     (thinking), exactly the CLI's reported input/output/thinking; the next turn's 2=19203 was
 //     the first prompt plus its reply. In long conversations most of the prompt moves to 5, so
 //     2 + 5 is the prompt the model last read: the context in use. agy states no window, so the
 //     Gemini family rule in model-window.ts supplies it (1,048,576 for Neon).
+// A usage limit stops a turn with an ERROR_MESSAGE step whose payload carries the API's own
+// `RESOURCE_EXHAUSTED (code 429): Individual quota reached ... Resets in 1h8m26s.` and nothing
+// after it: every step is DONE, so without reading that last step the turn looked like a finished
+// tool call and read as working for good. Of 34 error steps across this host's conversations on
+// 2026-12-01, 32 were quota errors, and 15 of 55 conversations ended on one. A later
+// SYSTEM_MESSAGE (a background command finishing) can wake the CLI to try again; it either fails
+// with another ERROR_MESSAGE or answers, so only a trailing error says the turn has stopped.
 // Anything unreadable yields no turn and no model, and the card falls back to the plain
 // foreground fact. Nothing here writes to Antigravity's files.
 
 const USER_INPUT = 14
 const PLANNER_RESPONSE = 15
+const ERROR_MESSAGE = 17
 const ACTIVE = new Set([1, 2, 8, 11])
 const WAITING = 9
 const ENDED = new Set([6, 7, 12])
 const PRESENCE = /\/presence\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/
 
-export interface StepRow { type: number; status: number }
+export interface StepRow {
+  type: number
+  status: number
+  /** An ERROR_MESSAGE step whose payload is the API's RESOURCE_EXHAUSTED usage-limit refusal. */
+  quota?: boolean
+}
 
 /**
  * The current turn from the steps since the newest user input, oldest first. A background command
  * the agent left running keeps the turn `working`, as agy's own footer does. A turn whose
  * last step is a finished tool call, not the closing planner response, is still `working`: the
- * model is writing its next step.
+ * model is writing its next step. A turn whose last step is a usage-limit error is `limit`, and one
+ * ending on any other error is over.
  */
 export function turnFromSteps(steps: readonly StepRow[]): AntigravityTurn | null {
   if (steps.length === 0) return null
+  const last = steps[steps.length - 1]
+  // The model cannot take another step until the limit resets and something wakes it, whatever a
+  // background command left behind is still doing.
+  if (last.type === ERROR_MESSAGE && last.quota) return 'limit'
   if (steps.some(s => s.status === WAITING)) return 'waiting'
   if (steps.some(s => ACTIVE.has(s.status))) return 'working'
-  const last = steps[steps.length - 1]
-  if (last.type === PLANNER_RESPONSE || ENDED.has(last.status)) return 'idle'
+  if (last.type === PLANNER_RESPONSE || last.type === ERROR_MESSAGE || ENDED.has(last.status)) return 'idle'
   return 'working'
 }
 
@@ -185,10 +202,12 @@ export async function readConversation(path: string): Promise<Pick<AntigravityPa
   try {
     db = new mod.DatabaseSync(path, { readOnly: true })
     const steps = db.prepare(
-      `SELECT step_type AS type, status FROM steps
+      `SELECT step_type AS type, status,
+         step_type = ${ERROR_MESSAGE} AND instr(step_payload, CAST('RESOURCE_EXHAUSTED' AS BLOB)) > 0 AS quota
+       FROM steps
        WHERE idx >= COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
        ORDER BY idx`
-    ).all() as unknown as StepRow[]
+    ).all().map(r => ({ type: Number(r.type), status: Number(r.status), quota: Number(r.quota) === 1 }))
     const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get() as
       { data?: Uint8Array } | undefined
     const data = row?.data instanceof Uint8Array ? row.data : null

@@ -39,6 +39,11 @@ describe('statusViewFor', () => {
       .toBe('working')
   })
 
+  it('shows an Antigravity turn stopped on its usage limit as LIMIT, not working', () => {
+    const status: AgentNodeStatus = { unread: false, antigravity: { active: true, observedAt: NOW, turn: 'limit' } }
+    expect(statusViewFor(status, NOW)).toMatchObject({ kind: 'limited', word: 'LIMIT', stale: false })
+  })
+
   it('is unknown for a node the store has never heard of', () => {
     expect(statusViewFor(undefined, NOW).kind).toBe('unknown')
   })

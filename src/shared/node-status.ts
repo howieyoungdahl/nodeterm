@@ -33,6 +33,7 @@ export type NodeStatusKind =
   | 'idle'
   | 'waiting'
   | 'blocked'
+  | 'limited'
   | 'failed'
   | 'completed'
   | 'exited'
@@ -106,6 +107,7 @@ export const NODE_STATUS_PRESENTATION: Record<
   idle: { glyph: '○', word: 'IDLE' },
   waiting: { glyph: '?', word: 'WAITING' },
   blocked: { glyph: '!', word: 'BLOCKED' },
+  limited: { glyph: '⊘', word: 'LIMIT' },
   failed: { glyph: '✕', word: 'FAILED' },
   completed: { glyph: '✓', word: 'COMPLETED' },
   exited: { glyph: '■', word: 'EXITED' },
@@ -126,6 +128,7 @@ export const NODE_STATUS_SEVERITY: readonly NodeStatusKind[] = [
   'failed',
   'blocked',
   'waiting',
+  'limited',
   'unknown',
   'working',
   'running',
@@ -148,7 +151,7 @@ export interface NodeStatusInput {
   /** Foreground Antigravity was observed on this node by its terminal host. */
   antigravityRunning?: boolean
   /** That Antigravity conversation's turn, from the CLI's own step log. Absent = unreadable. */
-  antigravityTurn?: 'working' | 'waiting' | 'idle'
+  antigravityTurn?: 'working' | 'waiting' | 'idle' | 'limit'
   /** Last hook-fed state. `undefined` = nothing has ever reported for this node. */
   state?: AgentState
   idleSince?: number
@@ -251,7 +254,7 @@ const ATTENTION_KINDS = new Set<NodeStatusKind>(['blocked', 'waiting', 'failed']
 export function deriveNodeStatus(input: NodeStatusInput): NodeStatusView {
   if (input.antigravityRunning) {
     const turn = input.antigravityTurn
-    const kind: NodeStatusKind = turn ?? 'running'
+    const kind: NodeStatusKind = turn === 'limit' ? 'limited' : turn ?? 'running'
     return {
       kind,
       ...NODE_STATUS_PRESENTATION[kind],
@@ -262,6 +265,7 @@ export function deriveNodeStatus(input: NodeStatusInput): NodeStatusView {
       detail: turn === 'idle' ? 'Antigravity finished its turn and is waiting for a prompt.'
         : turn === 'working' ? 'Antigravity is working on a turn.'
         : turn === 'waiting' ? 'Antigravity is waiting for your answer.'
+        : turn === 'limit' ? 'Antigravity stopped at its usage limit. It resumes only when something prompts it after the limit resets.'
         : 'Antigravity is running in this terminal. Turn status is unavailable.'
     }
   }

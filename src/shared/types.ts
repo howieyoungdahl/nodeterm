@@ -3365,8 +3365,9 @@ export interface NodeTerminalApi {
   }
 }
 
-/** The turn of a foreground Antigravity conversation, read from its local step log. */
-export type AntigravityTurn = 'working' | 'waiting' | 'idle'
+/** The turn of a foreground Antigravity conversation, read from its local step log. `limit`: the
+ *  turn stopped on the provider's usage limit. */
+export type AntigravityTurn = 'working' | 'waiting' | 'idle' | 'limit'
 
 /** One pane whose foreground command is Antigravity. Every field but `nodeId` is optional evidence. */
 export interface AntigravityPane {
