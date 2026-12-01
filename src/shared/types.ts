@@ -3377,4 +3377,8 @@ export interface AntigravityPane {
   model?: string
   /** That id written as the chips write models, e.g. `Neon 4 xhigh`. */
   modelLabel?: string
+  /** The prompt the newest generation read, in tokens: the context in use. */
+  usedTokens?: number
+  /** The model's context window (Antigravity states none; the Gemini family rule supplies it). */
+  windowTokens?: number
 }

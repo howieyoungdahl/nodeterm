@@ -57,6 +57,8 @@ export interface AgentNodeStatus {
     turn?: AntigravityTurn
     model?: string
     modelLabel?: string
+    /** Keys this pane's context meter: `antigravity:<conversation id>`. */
+    usageKey?: string
   }
   /**
    * When this node's agent ended its own session (mirror `endedAt`). Renders EXITED rather than
@@ -624,13 +626,14 @@ export function createAgentStatusSession(
           const prior = status?.antigravity
           const pane = active.get(id)
           if (!pane && !prior?.active) continue
-          if (pane && prior?.active && prior.turn === pane.turn && prior.model === pane.model) {
+          const usageKey = pane?.conversationId && pane.usedTokens !== undefined ? `antigravity:${pane.conversationId}` : undefined
+          if (pane && prior?.active && prior.turn === pane.turn && prior.model === pane.model && prior.usageKey === usageKey) {
             prior.observedAt = observedAt
           } else {
             byId[id] = {
               ...(status ?? EMPTY),
               antigravity: pane
-                ? { active: true, observedAt, turn: pane.turn, model: pane.model, modelLabel: pane.modelLabel }
+                ? { active: true, observedAt, turn: pane.turn, model: pane.model, modelLabel: pane.modelLabel, usageKey }
                 : { active: false, observedAt: prior!.observedAt }
             }
             changed = true
