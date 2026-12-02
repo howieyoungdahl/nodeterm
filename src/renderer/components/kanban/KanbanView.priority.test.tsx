@@ -221,7 +221,8 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
     expect(card('working').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(card('waiting').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Waiting')
     // Every session is a lane: the featured one sits in its own state's column, and nothing can be moved here.
-    expect(card('featured').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Done')
+    // A finished card rests in Parked.
+    expect(card('featured').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Parked')
     // A supporting session that needs a person must not hide inside its lead's card.
     expect(card('helper').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
     expect(card('lead').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
@@ -229,7 +230,9 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
     expect(host.querySelectorAll('[data-node-id="helper"]')).toHaveLength(1)
     // No catch-all column. An agent the recorder cannot see goes by its own badge, and says its detail is missing.
     expect([...host.querySelectorAll('.kanban-board__columns--lanes .kanban-col')].map(column => column.getAttribute('aria-label'))).toEqual(
-      ['Working', 'Needs you', 'Waiting', 'Parked', 'Done', 'Idle, no reason known'])
+      ['Working', 'Needs you', 'Your turn', 'Waiting', 'Parked', 'Replaced', 'Stopped'])
+    // Stopped counts the cards the recorder knows no reason for; an agent it has not listed yet is not one.
+    expect(host.querySelector('.kanban-col__unexplained')).toBeNull()
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
     expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Not in the lane record yet')
     // A bare shell is not a lane.
@@ -242,6 +245,18 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
     expect(line?.textContent).toBe(summary)
     expect(line?.getAttribute('title')).toBe(summary)
     expect(line?.querySelector('img')).toBeNull()
+    // A stopped card says why it stopped, and one stopped for no known reason is counted in the header.
+    act(() => useExternalBoard.setState({ laneStatus: { collected_at, rows: [
+      { node: 'working', state: 'working', model: 'claude-opus-5-5[1m]', turn: { text: { head: summary } }, area: 'Tools' },
+      { node: 'waiting', state: 'waiting', waiting_on: 'a build queue', model: 'gpt-6.2-sol', area: 'Tools', next: 'Open the build', parentNodeId: 'working' },
+      { node: 'featured', state: 'idle', reason: 'unknown' },
+      { node: 'lead', state: 'idle', reason: 'turn ended in an error' },
+      { node: 'helper', state: 'waiting', needs_person: true, waiting_on: 'an answer' }
+    ] } }))
+    expect(card('lead').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Stopped')
+    expect(card('lead').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Turn ended in an error')
+    expect(card('featured').querySelector('.kanban-card__lane-summary')?.textContent).toBe('No reason known')
+    expect(host.querySelector('.kanban-col[aria-label="Stopped"] .kanban-col__unexplained')?.textContent).toBe('1 with no reason known')
 
     const transfer = { setData: vi.fn(), types: ['application/x-nodeterm-task-link'] }
     expect(card('working').getAttribute('draggable')).toBe('false')

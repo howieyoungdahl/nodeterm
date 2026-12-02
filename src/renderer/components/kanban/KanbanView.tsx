@@ -22,7 +22,7 @@ import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
 import { taskBoardMatrix } from '../../lib/taskBoardColumns'
-import { LIVE_LANE_SUMMARY, laneBoardColumns, laneCardSummary, liveLane, type LiveLane } from '../../lib/laneBoardColumns'
+import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane, type LiveLane } from '../../lib/laneBoardColumns'
 import { statusViewFor } from '../../lib/nodeStatusView'
 import type { ExternalTask } from '@shared/external-task-board'
 import { parseTaskPlanning, TASK_CATEGORIES, type TaskCategory } from '@shared/task-planning'
@@ -534,7 +534,7 @@ export const KanbanView = memo(function KanbanView({
           ? [card] : []
       })
       const placed = laneBoardColumns(own, laneRows, liveLanes)
-      return { matrix: null, lanes: placed.columns,
+      return { matrix: null, lanes: placed.columns, noReason: placed.noReason,
         ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
     }
     if (taskMode) {
@@ -917,6 +917,8 @@ export const KanbanView = memo(function KanbanView({
                 <div className="kanban-col__header">
                   <h2 className="kanban-col__title">{column.title}</h2>
                   <span className="kanban-col__count">{column.cards.length}</span>
+                  {column.id === 'idle' && !!columnCards.noReason &&
+                    <span className="kanban-col__unexplained">{columnCards.noReason} with {NO_REASON.toLowerCase()}</span>}
                 </div>
                 <div className="kanban-col__cards">{sessionCards(column.cards, null)}</div>
               </section>
