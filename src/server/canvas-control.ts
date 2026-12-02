@@ -21,8 +21,8 @@ import {
 import type { BoardLogHandlers } from '../core/board-log-handlers'
 import {
   buildControlShimScript,
-  buildCanvasControlInstructions,
-  buildCanvasSkillBody,
+  buildCompactCanvasControlInstructions,
+  buildCompactCanvasSkillBody,
   mergeCanvasControlBlock
 } from '../core/canvas-control-core'
 import { codexIdentityCaps } from '../core/codex-identity-caps'
@@ -139,8 +139,8 @@ export async function initServerCanvasControl(
     console.warn('[server-canvas-control] shim install failed', error)
   }
 
-  const skillBody = buildCanvasSkillBody(shimPath())
-  const instructions = buildCanvasControlInstructions(shimPath())
+  const skillBody = buildCompactCanvasSkillBody(shimPath())
+  const instructions = buildCompactCanvasControlInstructions(shimPath())
   const installSkillInto = (configDir: string): void => {
     const file = skillPathIn(configDir)
     try {
