@@ -25,7 +25,7 @@ describe('lane status file', () => {
       asks: [earlier, earlier, earlier, earlier, earlier, earlier, ask, null, {}, ask, ask, ask, ask, ask],
       note: { state: hostile, next: long, waiting_on: hostile, clears: hostile, outcome: hostile, at: collected_at, source: 'note', private: hostile },
       turn: { ended_at: null, text: { head: long, tail: long, full: hostile }, private: hostile },
-      lane: 'one', task: 'W-1', task_title: long, title: long, provider: 'test', pane: '%1', idle_s: 1.5,
+      lane: 'one', task: 'W-1', task_title: long, title: long, provider: 'test', model: 'gpt-6.2-sol', area: 'Tools', pane: '%1', idle_s: 1.5,
       hints: [long, { private: hostile }], private: hostile
     }
     await writeFile(file, JSON.stringify({
@@ -40,11 +40,31 @@ describe('lane status file', () => {
       collected_at,
       rows: [{
         node: 'term-one', state: 'waiting', needs_person: true, reason: capped, waiting_on: capped,
+        model: 'gpt-6.2-sol', area: 'Tools', next: hostile,
         asks: [sent, sent, sent, sent, sent],
         note: { state: hostile, waiting_on: hostile, outcome: hostile },
         turn: { text: { head: capped } }
       }, { node: 'term-unknown', state: 'idle', turn: null, note: null }, { node: 'term-bare', state: 'idle', turn: {} }]
     })
+  })
+
+  it('resolves parent lanes only when they identify one other node in the project', async () => {
+    await writeFile(file, JSON.stringify({ schema: 1, collected_at, rows: [
+      { node: 'term-parent', state: 'working', lane: 'parent' },
+      { node: 'term-child', state: 'waiting', lane: 'child', parent: 'parent' },
+      { node: 'term-foreign', state: 'working', lane: 'foreign' },
+      { node: 'term-unlinked', state: 'waiting', lane: 'unlinked', parent: 'foreign' },
+      { node: 'term-self', state: 'working', lane: 'self', parent: 'self' },
+      { node: 'term-first', state: 'working', lane: 'duplicate' },
+      { node: 'term-second', state: 'working', lane: 'duplicate' },
+      { node: 'term-ambiguous', state: 'waiting', lane: 'ambiguous', parent: 'duplicate' }
+    ] }))
+    const nodes = new Set(['term-parent', 'term-child', 'term-unlinked', 'term-self', 'term-first', 'term-second', 'term-ambiguous'])
+    const result = await readLaneStatus(file, nodes)
+    expect(result?.rows.filter(row => row.parentNodeId)).toEqual([
+      { node: 'term-child', state: 'waiting', parentNodeId: 'term-parent' }
+    ])
+    expect(result?.rows.some(row => Object.hasOwn(row, 'lane') || Object.hasOwn(row, 'parent'))).toBe(false)
   })
 
   it('never cuts a string through the middle of a character', async () => {

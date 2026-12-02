@@ -22,17 +22,17 @@ describe('configured task board', () => {
         rows: [{ node: 'term-one', state: 'working' }]
       }
       await writeFile(laneStatusFile, JSON.stringify({ schema: 1, ...fresh }))
-      expect(await read('local')).toEqual({ available: false, cards: [], laneStatus: fresh })
+      expect(await read('local')).toEqual({ available: false, cards: [], laneStatusConfigured: true, laneStatus: fresh })
       expect(fetchFeed).not.toHaveBeenCalled()
-      expect(await read('tasks')).toEqual({ url, available: true, cards: [], laneStatus: fresh })
-      expect(await offline('tasks')).toEqual({ url, available: false, cards: [], laneStatus: fresh })
+      expect(await read('tasks')).toEqual({ url, available: true, cards: [], laneStatusConfigured: true, laneStatus: fresh })
+      expect(await offline('tasks')).toEqual({ url, available: false, cards: [], laneStatusConfigured: true, laneStatus: fresh })
 
       const done = { ...fresh, rows: [{ node: 'term-one', state: 'done' }] }
       await writeFile(laneStatusFile, JSON.stringify({ schema: 1, ...done }))
       expect((await read('tasks'))?.laneStatus).toEqual(done)
       await writeFile(laneStatusFile, '{')
-      expect(await read('tasks')).toEqual({ url, available: true, cards: [] })
-      expect(await read('local')).toBeNull()
+      expect(await read('tasks')).toEqual({ url, available: true, cards: [], laneStatusConfigured: true })
+      expect(await read('local')).toEqual({ available: false, cards: [], laneStatusConfigured: true })
       expect(fetchFeed).toHaveBeenCalledTimes(1)
     } finally {
       await rm(dir, { recursive: true, force: true })

@@ -1,7 +1,7 @@
 import type { LaneStatusRow } from '@shared/external-task-board'
 import type { NodeStatusKind } from '@shared/node-status'
 
-const LANE_COLUMNS = [
+export const LANE_COLUMNS = [
   { id: 'working', title: 'Working' },
   { id: 'needs-you', title: 'Needs you' },
   { id: 'waiting', title: 'Waiting' },
@@ -10,7 +10,7 @@ const LANE_COLUMNS = [
   { id: 'idle', title: 'Idle, no reason known' }
 ] as const
 
-type LaneColumnId = typeof LANE_COLUMNS[number]['id']
+export type LaneColumnId = typeof LANE_COLUMNS[number]['id']
 /** Where an agent's card goes when the recorder has no row for it: by what this app itself sees. */
 export type LiveLane = 'working' | 'needs-you' | 'idle'
 export const LIVE_LANE_SUMMARY = 'Not in the lane record yet'

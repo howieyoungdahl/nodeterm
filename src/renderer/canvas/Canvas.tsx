@@ -12094,6 +12094,7 @@ export function Canvas() {
       </div>
       {kanbanOpen && (
         <KanbanView
+          key={activeProjectId}
           workspaceSessionId={sessionForProject(activeProjectId || '').id}
           board={projectKanban ?? seedBoard}
           sessions={kanbanSessions}

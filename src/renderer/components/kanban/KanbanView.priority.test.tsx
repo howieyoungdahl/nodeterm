@@ -138,16 +138,17 @@ it('groups native cards by the live task field and preserves saved canvas assign
   }
 })
 
-it('restores a project’s Lanes selection, falls back to Groups, and keeps group bytes intact after a drag', () => {
+it('uses Lanes for configured projects and shares model, label and workflow filters with Lights', () => {
   const project = 'lanes-view-test'
   const previousBoard = useExternalBoard.getState()
   const previousProject = useProjects.getState().activeProjectId
   const previousView = useViewMode.getState().kanbanColumnsByProject
-  const previousStorage = localStorage.getItem('nodeterm.projectKanbanColumns')
   const board: ProjectKanban = {
     columns: [{ id: 'ops', title: 'Ops', color: '#fff' }],
     assignments: [{ nodeId: 'working', columnId: 'ops' }],
-    manualAssignments: { working: true }
+    manualAssignments: { working: true },
+    labels: [{ id: 'in-review', name: 'In review', color: 'blue' }],
+    meta: [{ nodeId: 'waiting', labels: ['in-review'] }]
   }
   const original = JSON.stringify(board)
   let saved = original
@@ -157,6 +158,11 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
   const collected_at = new Date(2020, 0, 1, 9, 5).toISOString()
   const boardModeButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.kanban-board-view button')]
   const select = (mode: string) => act(() => boardModeButtons().find(button => button.textContent === mode)!.click())
+  const filter = (label: string, value: string) => act(() => {
+    const input = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
+    input.value = value
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
   const card = (id: string) => host.querySelector(`[data-node-id="${id}"]`)!
   const drag = (target: Element, type: string, dataTransfer: object) => {
     const event = new Event(type, { bubbles: true, cancelable: true })
@@ -172,7 +178,7 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
       { ...session('helper'), kind: 'terminal' as const, taskPlanning: { ...defaultTaskPlanning('helper-task-1234', 'research'),
         relationship: 'support' as const, parentTaskId: 'lead-task-1234' } },
       // The recorder lists neither of these. One is an agent this app can see asking for an answer, the other a bare shell.
-      { ...session('unseen-agent'), kind: 'terminal' as const, agentId: 'claude' },
+      { ...session('unseen-agent'), kind: 'terminal' as const, agentId: 'claude', agentModel: 'claude-sonnet-4-5' },
       { ...session('plain-shell'), kind: 'terminal' as const }]
     act(() => useAgentStatus.setState({ byId: { 'unseen-agent': { state: 'blocked', stateAt: Date.now(), unread: false } } }))
     // The card menu measures itself. The test DOM has nothing to measure with.
@@ -185,35 +191,31 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
     }
     act(() => {
       useProjects.setState({ activeProjectId: project })
-      useViewMode.setState({ kanbanColumnsByProject: { [project]: 'lanes' } })
+      useViewMode.setState({ kanbanColumnsByProject: { [project]: 'stage' } })
       useExternalBoard.setState({
         project, url: 'https://example.test/board', available: true, linkPage: 'https://example.test/link',
         columns: { workflows: ['Ops'], stages: ['Waiting'] },
         tasks: new Map([['waiting', { nodeId: 'waiting', task: 'W-1', workflow: 'Ops', stage: 'Waiting', urgency: null, reason: null, priority: null }]]),
         featuredSession: { label: 'Current', nodeId: 'featured' },
-        laneStatus: undefined
+        laneStatusConfigured: true, laneStatus: undefined, reading: true
       })
       root.render(<KanbanView {...props} sessions={sessions} board={board} onChange={onChange} onModalNodeChange={onModalNodeChange} />)
     })
-    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Groups', 'Workflow', 'Stage'])
+    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Columns', 'Lights'])
     expect(boardModeButtons()[0].getAttribute('aria-pressed')).toBe('true')
-    expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
-    // The featured session is held out of the groups, and a card can be moved between them.
-    expect(host.querySelector('[data-node-id="featured"]')).toBeNull()
-    // A supporting session is folded into its lead's card.
-    expect(card('lead').textContent).toContain('1 supporting sessions')
-    expect(host.querySelector('[data-node-id="helper"]')).toBeNull()
-    expect(menuText('working')).toContain('Move to')
+    expect(host.querySelector('.kanban-lanes-reading')?.textContent).toBe('Reading lane status…')
+    expect(host.querySelector('.kanban-board__columns--lanes')).toBeNull()
+    expect(host.textContent).not.toContain('Agents & more')
+    expect(host.querySelector('.kanban-header a')).toBeNull()
 
-    act(() => useExternalBoard.setState({ laneStatus: { collected_at, rows: [
-      { node: 'working', state: 'working', turn: { text: { head: summary } } },
-      { node: 'waiting', state: 'waiting', waiting_on: 'a build queue' },
+    act(() => useExternalBoard.setState({ reading: false, laneStatus: { collected_at, rows: [
+      { node: 'working', state: 'working', model: 'claude-opus-5-5[1m]', turn: { text: { head: summary } }, area: 'Tools' },
+      { node: 'waiting', state: 'waiting', waiting_on: 'a build queue', model: 'gpt-6.2-sol', area: 'Tools', next: 'Open the build', parentNodeId: 'working' },
       { node: 'featured', state: 'done' },
       { node: 'lead', state: 'working' },
       { node: 'helper', state: 'waiting', needs_person: true, waiting_on: 'an answer' }
     ] } }))
-    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Groups', 'Workflow', 'Stage', 'Lanes'])
-    expect(boardModeButtons()[3].getAttribute('aria-pressed')).toBe('true')
+    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Columns', 'Lights'])
     expect(host.textContent).toContain('Lanes as of 9:05')
     expect(host.textContent).toContain('the lane recorder may have stopped')
     expect(card('working').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
@@ -230,12 +232,12 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
       ['Working', 'Needs you', 'Waiting', 'Parked', 'Done', 'Idle, no reason known'])
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
     expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Not in the lane record yet')
-    // A bare shell is not a lane: it is left to Groups and counted, never dropped without a word.
+    // A bare shell is not a lane.
     expect(host.querySelector('[data-node-id="plain-shell"]')).toBeNull()
-    expect(host.querySelector('.kanban-lanes-as-of')?.textContent).toContain('1 card that is not an agent is in Groups')
     act(() => useAgentStatus.setState({ byId: { 'unseen-agent': { state: 'working', stateAt: Date.now(), unread: false } } }))
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(menuText('working')).not.toContain('Move to')
+    expect(menuText('working')).not.toContain('Open workflow board')
     const line = card('working').querySelector('.kanban-card__lane-summary')
     expect(line?.textContent).toBe(summary)
     expect(line?.getAttribute('title')).toBe(summary)
@@ -253,37 +255,51 @@ it('restores a project’s Lanes selection, falls back to Groups, and keeps grou
     expect(saved).toBe(original)
     expect(JSON.stringify(board)).toBe(original)
 
-    act(() => (card('working').querySelector('.kanban-card__title') as HTMLButtonElement).click())
-    expect(onModalNodeChange).toHaveBeenLastCalledWith('working')
-    select('Groups')
-    expect(card('working').getAttribute('draggable')).toBe('true')
-    expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
-    expect(card('working').querySelector('.kanban-card__lane-summary')).toBeNull()
-    expect(host.querySelector('[data-node-id="plain-shell"]')).not.toBeNull()
-    expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')).toBeNull()
-    select('Lanes')
-    expect(JSON.parse(localStorage.getItem('nodeterm.projectKanbanColumns')!)[project]).toBe('lanes')
+    filter('Model', 'model:gpt-6.2-sol')
+    expect(titles()).toEqual(['waiting'])
+    select('Lights')
+    const lights = () => [...host.querySelectorAll<HTMLButtonElement>('.lane-lights__node')]
+    expect(lights().map(light => light.getAttribute('aria-label'))).toEqual(['waiting, Waiting'])
+    act(() => lights()[0].click())
+    const detail = host.querySelector('.lane-lights__detail')!
+    expect(detail.textContent).toContain('a build queue')
+    expect(detail.textContent).toContain('Open the build')
+    expect(host.querySelector('.lane-lights__edge')).toBeNull()
+    act(() => [...detail.querySelectorAll('button')].find(button => button.textContent === 'Open terminal')!.click())
+    expect(onModalNodeChange).toHaveBeenLastCalledWith('waiting')
+    filter('Model', '')
+    expect(host.querySelectorAll('.lane-lights__edge')).toHaveLength(1)
+    act(() => host.querySelector<HTMLButtonElement>('.kanban-filter-btn')!.click())
+    act(() => [...host.querySelectorAll<HTMLButtonElement>('.kanban-filter-row')]
+      .find(button => button.textContent === 'In review')!.click())
+    expect(lights().map(light => light.textContent)).toEqual(['waiting'])
+    select('Columns')
+    expect(titles()).toEqual(['waiting'])
+    act(() => host.querySelector<HTMLButtonElement>('.kanban-filter-clear')!.click())
+    act(() => host.querySelector<HTMLButtonElement>('.kanban-filter-btn')!.click())
+    select('Lights')
+    filter('Workflow', 'Ops')
+    expect(lights().map(light => light.textContent)).toEqual(['waiting'])
+    select('Columns')
+    expect(titles()).toEqual(['waiting'])
+    filter('Model', 'model:Opus 5.5')
+    expect(titles()).toEqual([])
+    select('Lights')
+    expect(host.textContent).toContain('No lanes match the current filters.')
 
-    // A remembered Lanes choice with nothing read yet says so, instead of drawing seven empty columns.
-    act(() => useExternalBoard.setState({ laneStatus: undefined, reading: true }))
-    expect(host.querySelector('.kanban-lanes-reading')?.textContent).toBe('Reading lane status…')
-    expect(host.querySelector('.kanban-board__columns--lanes')).toBeNull()
-    expect(boardModeButtons().map(button => button.textContent)).toContain('Groups')
-    act(() => useExternalBoard.setState({ reading: false }))
-    expect(host.querySelector('.kanban-lanes-reading')).toBeNull()
-
+    act(() => useExternalBoard.setState({ laneStatus: undefined }))
+    expect(host.textContent).toContain('Lane directory unavailable')
+    expect(boardModeButtons().map(button => button.textContent)).toEqual(['Columns', 'Lights'])
     act(() => useExternalBoard.setState({ project: 'another-project' }))
     expect(host.querySelector('.kanban-board__columns--lanes')).toBeNull()
     expect(card('working').closest('.kanban-col')?.textContent).toContain('Ops')
-    expect(useViewMode.getState().kanbanColumnsByProject[project]).toBe('lanes')
+    expect(useViewMode.getState().kanbanColumnsByProject[project]).toBe('stage')
   } finally {
     act(() => {
       useExternalBoard.setState(previousBoard)
       useProjects.setState({ activeProjectId: previousProject })
       useViewMode.setState({ kanbanColumnsByProject: previousView })
     })
-    if (previousStorage === null) localStorage.removeItem('nodeterm.projectKanbanColumns')
-    else localStorage.setItem('nodeterm.projectKanbanColumns', previousStorage)
     vi.unstubAllGlobals()
     useAgentStatus.setState({ byId: {} })
   }

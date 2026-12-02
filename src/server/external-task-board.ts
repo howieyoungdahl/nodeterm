@@ -158,15 +158,17 @@ export function createExternalTaskBoard(
     if (bounded(config.homeUrl, 4096)) {
       try { links.homeUrl = secureUrl(config.homeUrl).href } catch { /* Keep the dashboard link. */ }
     }
-    let local: Pick<ExternalTaskBoard, 'featuredSession' | 'backgroundNodeIds' | 'laneStatus'> = {}
+    const laneStatusConfigured = typeof config.laneStatusFile === 'string' && isAbsolute(config.laneStatusFile)
+    let local: Pick<ExternalTaskBoard, 'featuredSession' | 'backgroundNodeIds' | 'laneStatus' | 'laneStatusConfigured'> =
+      laneStatusConfigured ? { laneStatusConfigured: true } : {}
     try {
       const ids = nodesFor(projectId)
       if (!ids) return null
       const [roles, laneStatus] = await Promise.all([
         readSessionRoles(config, ids), readLaneStatus(config.laneStatusFile, ids)
       ])
-      local = laneStatus ? { ...roles, laneStatus } : roles
-      if (config.url === undefined) return laneStatus ? { available: false, cards: [], ...local } : null
+      local = { ...local, ...roles, ...(laneStatus && { laneStatus }) }
+      if (config.url === undefined) return { available: false, cards: [], ...local }
       const { laneStatusFile: _laneStatusFile, ...taskConfig } = config
       const signature = JSON.stringify(taskConfig)
       let entry = cache.get(projectId)

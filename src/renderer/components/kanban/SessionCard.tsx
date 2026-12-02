@@ -35,6 +35,7 @@ interface SessionCardProps {
   linkDrag?: boolean
   onLinkDrop?: (target: string) => void
   laneSummary?: string
+  laneModel?: string
   priorityNow?: number
   supportingSessions?: KanbanSession[]
   urgentSupportingCount?: number
@@ -57,7 +58,7 @@ interface SessionCardProps {
 }
 
 export const SessionCard = memo(function SessionCard({
-  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
+  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
   workspaceSessionId = 'local', parent, childIds, indented, onOpenParent, supportingSessions = [], urgentSupportingCount = 0, supportsExpanded = false, onToggleSupport
 }: SessionCardProps) {
   // THIS card's agent status, subscribed per card rather than threaded down from the board.
@@ -263,6 +264,7 @@ export const SessionCard = memo(function SessionCard({
           )}
         </div>
       )}
+      {laneModel && <div className="kanban-card__lane-model" title={laneModel}>{laneModel}</div>}
       {laneSummary && <div className="kanban-card__lane-summary" title={laneSummary}>{laneSummary}</div>}
     </div>
   )

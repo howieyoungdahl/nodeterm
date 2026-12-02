@@ -20,6 +20,10 @@ export interface ExternalTaskColumns {
 export interface LaneStatusRow {
   node: string
   state: 'working' | 'waiting' | 'parked' | 'done' | 'idle'
+  model?: string
+  area?: string
+  next?: string
+  parentNodeId?: string
   /** The recorder's own verdict that this lane waits on a person. Absent in older files. */
   needs_person?: boolean
   reason?: string
@@ -43,5 +47,6 @@ export interface ExternalTaskBoard {
   linkPage?: string
   backgroundNodeIds?: string[]
   featuredSession?: { label: string; nodeId: string | null }
+  laneStatusConfigured?: true
   laneStatus?: LaneStatus
 }
