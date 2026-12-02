@@ -15,11 +15,12 @@ interface BoardView {
   columns: ExternalTaskColumns | null
   backgroundNodeIds: string[]
   featuredSession: ExternalTaskBoard['featuredSession']
+  laneStatusConfigured: boolean
   laneStatus: ExternalTaskBoard['laneStatus']
   tasks: Map<string, ExternalTask>
 }
 export const NO_BACKGROUND: string[] = []
-const empty = { project: '', url: null, homeUrl: undefined, linkPage: undefined, available: false, reading: false, lastPlacement: new Map<string, ExternalTask>(), columns: null, backgroundNodeIds: NO_BACKGROUND, featuredSession: undefined, laneStatus: undefined, tasks: new Map<string, ExternalTask>() }
+const empty = { project: '', url: null, homeUrl: undefined, linkPage: undefined, available: false, reading: false, lastPlacement: new Map<string, ExternalTask>(), columns: null, backgroundNodeIds: NO_BACKGROUND, featuredSession: undefined, laneStatusConfigured: false, laneStatus: undefined, tasks: new Map<string, ExternalTask>() }
 export const useExternalBoard = create<BoardView>(() => empty)
 
 export interface ProjectTaskLink {
@@ -83,7 +84,8 @@ export function useExternalBoardSync() {
               project, reading: false, linkPage: board?.available ? board.linkPage : undefined, url: board?.url ?? null,
               homeUrl: board?.homeUrl, available: board?.available ?? false,
               featuredSession: board?.featuredSession, backgroundNodeIds: board?.backgroundNodeIds ?? NO_BACKGROUND,
-              laneStatus: board?.laneStatus,
+              laneStatusConfigured: board?.laneStatusConfigured === true || Boolean(board?.laneStatus),
+              laneStatus: board?.laneStatus ?? (board?.laneStatusConfigured && previous.project === project ? previous.laneStatus : undefined),
               columns: offline ? previous.columns : board?.columns ?? null,
               lastPlacement: offline ? previous.lastPlacement : tasks, tasks
             }
@@ -92,7 +94,7 @@ export function useExternalBoardSync() {
         if (!controller.signal.aborted)
           useExternalBoard.setState(previous => previous.project === project ? {
             // The last lane status stays: it carries its own time, and the board says when it is old.
-            available: false, tasks: new Map(), backgroundNodeIds: NO_BACKGROUND,
+            available: false, reading: false, tasks: new Map(), backgroundNodeIds: NO_BACKGROUND,
             featuredSession: previous.featuredSession && { ...previous.featuredSession, nodeId: null }
           } : previous)
       } finally {

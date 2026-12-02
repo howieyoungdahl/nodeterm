@@ -66,6 +66,13 @@
   /* Canvas chrome that lives on React Flow props rather than in a rule. */
   --canvas-dot: #4a4a4a;
   --minimap-mask: rgba(10, 12, 18, 0.6);
+  --lane-map-bg: #0d1422;
+  --lane-map-panel: #101725;
+  --lane-map-raised: #161f31;
+  --lane-map-highlight: #263550;
+  --lane-map-dot: #26334b;
+  --lane-map-working: #58e3b7;
+  --lane-map-parked: #c0a2fb;
   --git-graph-ref: var(--accent);
   --git-graph-remote-ref: #bf5af2;
   --git-graph-base-ref: #ff9f0a;
@@ -165,6 +172,13 @@
      and a neutral one would be the only cold thing on screen. */
   --canvas-dot: #d8cdba;
   --minimap-mask: rgba(251, 248, 243, 0.6);
+  --lane-map-bg: #eee8dc;
+  --lane-map-panel: #f3eee5;
+  --lane-map-raised: #fdfbf7;
+  --lane-map-highlight: #e4edf8;
+  --lane-map-dot: #cbbba5;
+  --lane-map-working: #14775e;
+  --lane-map-parked: #704cb7;
 }
 
 * {
@@ -8764,11 +8778,38 @@ button.group-node__setup:disabled {
 }
 .kanban-board__columns--lanes .kanban-col__header,
 .kanban-board__columns--lanes .kanban-col__title { cursor: default; }
-.kanban-board__columns--lanes .kanban-col__title { margin: 0; }
+.kanban-board__columns--lanes {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(190px, 1fr));
+  width: 100%;
+  min-width: calc(6 * 190px + 5 * 12px);
+  height: 100%;
+}
+.kanban-board__columns--lanes .kanban-col {
+  width: auto;
+  max-width: none;
+  min-height: 0;
+}
+.kanban-board__columns--lanes .kanban-col__title { margin: 0; white-space: normal; }
 .kanban-board__columns--lanes .kanban-col__cards { padding-bottom: 10px; }
 .kanban-lanes-as-of { color: var(--muted); font-size: 11px; }
-.kanban-lanes-as-of__warning { color: var(--warn); }
+.kanban-lanes-as-of__warning { color: var(--warn); font-size: 11px; }
 .kanban-lanes-reading { color: var(--muted); padding: 24px 16px; }
+.kanban-card__lane-model { color: var(--accent-text); font-size: 11px; overflow-wrap: anywhere; }
+.kanban-header--lanes select {
+  min-height: 28px;
+  max-width: 100%;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-deep);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+}
+@media (max-width: 760px) {
+  .kanban-header--lanes { padding: 44px 12px 8px; }
+}
 .kanban-board-view {
   display: inline-flex;
   gap: 2px;
@@ -8828,6 +8869,183 @@ button.group-node__setup:disabled {
 }
 .kanban-board--matrix, .kanban-board--lanes {
   overflow: auto;
+}
+.kanban-board--lanes {
+  height: auto;
+  min-height: 0;
+  padding: 12px;
+}
+.kanban-board--lights { display: flex; overflow: hidden; padding: 0; }
+.lane-lights {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--lane-map-panel);
+  color: var(--text-strong);
+}
+.lane-lights__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.lane-lights__legend, .lane-lights__legend > span, .lane-lights__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lane-lights__legend {
+  flex-wrap: wrap;
+  column-gap: 18px;
+  color: var(--text);
+  font-size: 12px;
+}
+.lane-lights__zoom { display: flex; flex: 0 0 auto; gap: 4px; }
+.lane-lights__zoom button, .lane-lights__actions button, .lane-lights__close {
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--lane-map-raised);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lane-lights__zoom button:disabled { opacity: 0.45; cursor: default; }
+.lane-lights__zoom button:hover:not(:disabled),
+.lane-lights__actions button:hover, .lane-lights__close:hover { border-color: var(--accent); }
+.lane-lights__body { display: flex; flex: 1; min-height: 0; position: relative; }
+.lane-lights__viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background-color: var(--lane-map-bg);
+  background-image: radial-gradient(var(--lane-map-dot) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.lane-lights__world {
+  position: relative;
+  margin-inline: auto;
+  overflow: clip;
+  cursor: grab;
+  user-select: none;
+}
+.lane-lights__viewport.is-panning, .lane-lights__viewport.is-panning .lane-lights__world { cursor: grabbing; }
+.lane-lights__world-content { position: relative; transform-origin: top left; }
+.lane-lights__district {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--lane-map-panel) 76%, transparent);
+}
+.lane-lights__district h2 {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 53px;
+  margin: 0;
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.lane-lights__district h2 small { color: var(--text); font-size: 12px; font-weight: 400; }
+.lane-lights__nodes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lane-lights__node {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 58px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-strong);
+  text-align: start;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lane-lights__node:hover, .lane-lights__node[aria-pressed='true'] { background: var(--lane-map-highlight); }
+.lane-lights__node span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.lane-light {
+  display: inline-block;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+}
+.lane-lights__node .lane-light { width: 14px; height: 14px; }
+.lane-light--working { background: var(--lane-map-working); box-shadow: 0 0 12px color-mix(in srgb, var(--lane-map-working) 50%, transparent); }
+.lane-light--needs-you { background: var(--caution); border-radius: 2px; transform: rotate(45deg) scale(0.82); }
+.lane-light--waiting { border: 2px solid var(--accent-text); }
+.lane-light--parked { border: 2px solid var(--lane-map-parked); border-radius: 2px; }
+.lane-light--done { border-radius: 0; clip-path: polygon(15% 43%, 40% 65%, 84% 12%, 100% 26%, 42% 96%, 0 59%); background: var(--success); }
+.lane-light--idle { border: 2px dashed var(--muted); }
+.lane-lights__edge {
+  box-sizing: border-box;
+  position: absolute;
+  pointer-events: none;
+  border-top: 1px solid var(--muted);
+  transform-origin: left center;
+}
+.lane-lights__edge::after {
+  content: '';
+  position: absolute;
+  right: 11px;
+  top: -4px;
+  width: 6px;
+  height: 6px;
+  transform: rotate(45deg);
+  border-top: 1px solid var(--muted);
+  border-right: 1px solid var(--muted);
+}
+.lane-lights__detail {
+  position: absolute;
+  z-index: 2;
+  inset: 14px 14px auto auto;
+  box-sizing: border-box;
+  width: min(300px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--lane-map-raised);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, calc(0.4 * var(--shadow-k)));
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.lane-lights__close { position: absolute; top: 10px; right: 10px; }
+.lane-lights__state { padding-right: 30px; color: var(--text); font-size: 12px; }
+.lane-lights__detail h2 { margin: 12px 0 4px; font-size: 18px; }
+.lane-lights__detail p { margin: 8px 0; }
+.lane-lights__model, .lane-lights__detail dt { color: var(--text); }
+.lane-lights__detail dd { margin: 4px 0 0; }
+.lane-lights__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.lane-lights__actions button:first-child { border-color: var(--accent); }
+.lane-lights__empty { margin: 28px; color: var(--text); }
+@media (max-width: 550px) {
+  .lane-lights__bar { padding-inline: 10px; }
+  .lane-lights__legend { column-gap: 10px; font-size: 11px; }
+  .lane-lights__detail { inset: auto 10px 10px; width: auto; max-height: 55%; }
 }
 .kanban-matrix {
   width: 100%;

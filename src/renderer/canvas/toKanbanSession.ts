@@ -57,6 +57,7 @@ export function toKanbanSession(n: CanvasNode): KanbanSession | null {
     pinned: n.data.pinned,
     manualPlacement: n.data.manualPlacement,
     agentId: n.data.agentId as string | undefined,
+    agentModel: n.data.agentModel,
     // What the card modal's co-attach terminal needs to join THIS node's session the same way the
     // canvas TerminalNode does.
     spawn: {

@@ -34,7 +34,7 @@ function laneRow(row: Record<string, unknown>, node: string): LaneStatusRow {
   const result: LaneStatusRow = {
     node,
     state: state === 'working' || state === 'waiting' || state === 'parked' || state === 'done' ? state : 'idle',
-    ...pickText(row, ['reason', 'waiting_on'])
+    ...pickText(row, ['reason', 'waiting_on', 'model', 'area', 'next'])
   }
   if (typeof row.needs_person === 'boolean') result.needs_person = row.needs_person
   if (Array.isArray(row.asks)) {
@@ -80,6 +80,8 @@ export async function readLaneStatus(path: unknown, nodes: Set<string>): Promise
           !Array.isArray(data.rows)) return undefined
       const rows: LaneStatusRow[] = []
       const seen = new Set<string>()
+      const laneNodes = new Map<string, string | null>()
+      const parents = new Map<string, string>()
       for (const value of data.rows) {
         const row = record(value)
         const node = row?.node
@@ -87,7 +89,17 @@ export async function readLaneStatus(path: unknown, nodes: Set<string>): Promise
             !isSafeNodeId(node) || !nodes.has(node) || seen.has(node)) continue
         rows.push(laneRow(row, node))
         seen.add(node)
+        if (typeof row.lane === 'string' && row.lane.length > 0 && row.lane.length <= MAX_TEXT) {
+          laneNodes.set(row.lane, laneNodes.has(row.lane) ? null : node)
+          if (typeof row.parent === 'string' && row.parent.length <= MAX_TEXT) parents.set(node, row.parent)
+        }
         if (rows.length === MAX_ROWS) break
+      }
+      // Publish only relationships that resolve to an unambiguous node in this same project.
+      for (const row of rows) {
+        const parent = parents.get(row.node)
+        const parentNodeId = parent ? laneNodes.get(parent) : undefined
+        if (parentNodeId && parentNodeId !== row.node) row.parentNodeId = parentNodeId
       }
       return { collected_at: data.collected_at, rows }
     } finally {

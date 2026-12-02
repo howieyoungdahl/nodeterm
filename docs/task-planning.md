@@ -77,17 +77,16 @@ and `cards` with `nodeId`, `task`, `workflow`, `stage`, `urgency`, `reason` and
 project reach its signed-in browser. Badges use the task's recorded urgency and
 priority through a handoff. Workflow and stage have separate, wrapping chips. The open card shows the same workflow, stage, urgency reason and assigned priority in its metadata. An unverified terminal keeps its local category and priority editors, labelled as local alongside the link status. Its column label names the physical location. The task link opens the operator dashboard for edits.
 
-Set an optional HTTPS `homeUrl` for the **Work Board** button in the header. Card details and the task picker still use the configured dashboard and its feed origin.
+Set an optional HTTPS `homeUrl` for the **Work Board** button on a project with a Groups board. Card details and the task picker use the configured dashboard and its feed origin.
 
 A feed can advertise a same-origin task picker with a root-relative `linkPage`. **Link to task…** opens that signed-in page for the exact host and terminal. The operator can choose, replace or clear the task. Dragging an unlinked terminal onto a linked card in Workflow or Stage opens a review of that exact task.
 
-Kanban opens in **Groups** unless the browser remembers a different choice for that project. Use **New group** and drag cards between groups or to a position within a group, including Ungrouped. A drag switches priority order to manual order so the new position is visible.
+Projects without a lane directory open Kanban in **Groups** unless the browser remembers a different choice. Use **New group** and drag cards between groups or to a position within a group, including Ungrouped. A drag switches priority order to manual order so the new position is visible.
 
 Feeds can supply ordered `workflows` and `stages` arrays of display names. **Workflow** puts workflows across the top and stages down the side. **Stage** swaps the axes. Each cell follows the feed's urgency order. Unlinked cards appear beneath the table. During a feed outage those views keep the most recent positions and label them as last known. If positions have yet to load, sessions remain accessible in a single list.
 
 The Kanban header's **+ New terminal** button creates and opens a shell in the active
-project. **Agents & more** opens the session-type menu. Both controls stay visible while
-the board scrolls, including in the Canvas groups view.
+project. On the Groups board, **Agents & more** opens the session-type menu.
 
 To reserve a toolbar button for a coordinating session, add `featuredSession`
 to that project's server configuration, for example
@@ -103,7 +102,7 @@ example `{"nodeIdFile":"/path/to/job.json","nodeIdField":"worker"}`. The button
 opens a list on Kanban and shows or hides the terminals in place on the canvas.
 The featured terminal keeps its own button if both roles point to it.
 
-To add a **Lanes** view beside Groups, Workflow and Stage, set an absolute
+To use the full-screen **Lanes** board for a project, set an absolute
 `laneStatusFile` in the project's server configuration. It names a JSON file that a
 recorder on the host rewrites, by rename, with what each agent terminal is doing. The
 file has `"schema": 1`, an ISO `collected_at`, and `rows`. A row needs a `node` (the
@@ -111,30 +110,27 @@ terminal ID) and a `state`: `working`, `waiting`, `parked`, `done` or `idle`. An
 state reads as idle. The board also reads these optional fields and no others:
 `needs_person` (a boolean: the recorder's own verdict that the lane waits on a person),
 `reason`, `waiting_on`, `asks` (`key`, `owner`, `question`, `via`; the first five),
-`note` (`state`, `waiting_on`, `outcome`) and `turn.text.head`. Every string is cut to
+`note` (`state`, `waiting_on`, `outcome`), `turn.text.head`, `model`, `area`, and `next`.
+The server resolves `lane` and `parent` names to a parent terminal ID when the match is unique
+within the project. Every displayed string is cut to
 300 characters and shown as text. Rows for terminals outside the project are dropped,
 the first row for a terminal wins, at most 500 rows are kept, and an ask whose `via` is
-`earlier` is left out. A missing, malformed or oversized file (over 2 MB) hides the view
-until the next refresh that reads it; it never affects the task feed.
+`earlier` is left out. If a refresh cannot read the file, Lanes keeps its last snapshot and
+shows its age. If there has been no snapshot yet, it reports that the directory is unavailable.
 
-Lanes shows every lane the label, workflow and category filters leave visible, in six
-fixed read-only columns: Working, Needs you, Waiting, Parked, Done, and Idle with no
-reason known. An agent's terminal the file does not list (a provider the recorder cannot
+**Columns** and **Lights** share the model, label, and workflow or work category filters.
+Columns places each lane under its status. Lights puts lanes on a scrollable map by work area
+and shows a lane's status, next step, and terminal actions when you select it.
+An agent's terminal the file does not list (a provider the recorder cannot
 see, or a terminal newer than its last pass) is placed by the status its own badge shows:
 working or running under Working, waiting or blocked under Needs you, anything else under
-Idle, with "Not in the lane record yet" on the card. A terminal with no agent, a note or a
-browser is not a lane: it stays in Groups, and the header says how many there are. Until
-the first lane status arrives, a remembered Lanes choice shows "Reading lane status…" in
-place of the columns.
+Idle, with "Not in the lane record yet" on the card. Canvas gives access to plain shells,
+notes and browsers.
 A waiting lane is in Needs you only when its `needs_person` is `true`. A supporting
 session appears as its own card here, and so do the featured and background sessions,
 because each is a lane. Dragging does nothing and the groups are left as they were. The
 header shows when the file was recorded and says so when that is over six minutes ago.
-After a failed refresh the last lane status stays on screen with its own time.
-
-A project entry may carry `laneStatusFile` with no `url`. It is then served for the
-Lanes view and for `featuredSession` and `backgroundSessions`, with no task feed.
-Without a `url` and without a readable lane status file the project has no board entry.
+A project entry may carry `laneStatusFile` with no `url`. It then opens Lanes without a task feed.
 
 Terminal cards open full size with comments collapsed until you choose a layout.
 **Restore size** returns to a resizable window. The comments button opens the activity panel.

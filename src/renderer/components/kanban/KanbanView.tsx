@@ -17,6 +17,7 @@ import { PRIORITIES } from './CardMetaBar'
 import { KanbanColumn, NewSessionMenu, type KanbanLane } from './KanbanColumn'
 import { TaskBoardMatrix } from './TaskBoardMatrix'
 import { SessionCard } from './SessionCard'
+import { LaneLights } from './LaneLights'
 import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
@@ -33,6 +34,8 @@ import { IconAgent, IconExternal, IconNote, IconSwitch, IconTerminal, IconTrash,
 import type { GitHubIssueCardView } from '@shared/github-issues'
 import { useGitHubIssues } from '../../state/githubIssues'
 import { useAgentStatus } from '../../state/agentStatus'
+import { useContextWindow } from '../../state/contextWindow'
+import { formatModelLabel } from '../../lib/usageFormat'
 import { useShallow } from 'zustand/react/shallow'
 import { useSession } from '../../session/session'
 import { KanbanSourceFilter, type KanbanSource } from './KanbanSourceFilter'
@@ -58,6 +61,7 @@ export interface KanbanSession {
   color: string
   kind: 'terminal' | 'sticky' | 'browser'
   agentId?: string
+  agentModel?: string
   /** Sticky note body — shown in the expanded detail row. */
   text?: string
   /** Sticky-only: last canvas-control `sticky` write (cleared on hand edits) — the modal's stamp. */
@@ -157,6 +161,8 @@ export const KanbanView = memo(function KanbanView({
   const [labelFilter, setLabelFilter] = useState<string[]>([])
   const [categoryFilter, setCategoryFilter] = useState<TaskCategory | 'all'>('all')
   const [workflowFilter, setWorkflowFilter] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
+  const [laneView, setLaneView] = useState<'columns' | 'lights'>('columns')
   const [backgroundMenu, setBackgroundMenu] = useState<{ x: number; y: number } | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [source, setSource] = useState<KanbanSource>('all')
@@ -174,6 +180,7 @@ export const KanbanView = memo(function KanbanView({
   const catalog = useExternalBoard(s => s.project === projectId ? s.columns : null)
   const feedAvailable = useExternalBoard(s => s.project === projectId && s.available)
   const laneStatus = useExternalBoard(s => s.project === projectId ? s.laneStatus : undefined)
+  const laneStatusConfigured = useExternalBoard(s => s.project === projectId && s.laneStatusConfigured)
   const laneRows = useMemo(() => new Map(laneStatus?.rows.map(row => [row.node, row])), [laneStatus])
   const backgroundIds = useExternalBoard(s => s.project === projectId ? s.backgroundNodeIds : NO_BACKGROUND)
   const featured = useExternalBoard(s => s.project === projectId ? s.featuredSession : undefined)
@@ -188,9 +195,9 @@ export const KanbanView = memo(function KanbanView({
   const preferredColumns = useViewMode(s => s.kanbanColumnsByProject[projectId] ?? 'canvas')
   const setKanbanColumns = useViewMode(s => s.setKanbanColumns)
   const showTaskModes = Boolean(workflowBoard && (catalog || !feedAvailable))
-  const preferredModeAvailable = preferredColumns === 'lanes' ? Boolean(laneStatus) || reading : reading || showTaskModes
-  const columnMode = preferredModeAvailable && source !== 'github' ? preferredColumns : 'canvas'
-  const laneMode = columnMode === 'lanes'
+  const laneMode = laneStatusConfigured || Boolean(laneStatus) || (reading && preferredColumns === 'lanes')
+  const columnMode = laneMode ? 'lanes'
+    : (preferredColumns !== 'lanes' && (reading || showTaskModes) && source !== 'github' ? preferredColumns : 'canvas')
   const taskMode = columnMode === 'workflow' || columnMode === 'stage' ? columnMode : null
   const laneRecordedAt = laneMode && laneStatus ? new Date(laneStatus.collected_at) : undefined
   // An agent's card the recorder does not list still belongs on this board: it goes by the status
@@ -202,11 +209,49 @@ export const KanbanView = memo(function KanbanView({
     for (const session of sessions) {
       if (session.kind !== 'terminal' || laneRows.has(session.id)) continue
       const status = s.byId[session.id]
-      if (!session.agentId && !status?.antigravity?.active) continue
+      if (!session.agentId && !status?.agentId && !status?.antigravity?.active) continue
       lanes[session.id] = liveLane(statusViewFor(status, Date.now()).kind)
     }
     return lanes
   }))
+  const modelSessions = useAgentStatus(useShallow((s): Record<string, string> => Object.fromEntries(
+    laneMode ? sessions.flatMap(({ id }) => {
+      const status = s.byId[id]
+      const sessionId = status?.antigravity?.active ? status.antigravity.usageKey : status?.sessionId
+      return sessionId ? [[id, sessionId]] : []
+    }) : []
+  )))
+  const antigravityModels = useAgentStatus(useShallow((s): Record<string, string> => Object.fromEntries(
+    laneMode ? sessions.flatMap(({ id }) => {
+      const antigravity = s.byId[id]?.antigravity
+      const label = antigravity?.active ? antigravity.modelLabel || antigravity.model : undefined
+      return label ? [[id, label]] : []
+    }) : []
+  )))
+  const contextModels = useContextWindow(useShallow((s): Record<string, string> => Object.fromEntries(
+    Object.entries(modelSessions).flatMap(([id, sessionId]) => {
+      const model = s.bySessionId[sessionId]?.model
+      return model ? [[id, model]] : []
+    })
+  )))
+  const laneModels = useMemo(() => {
+    const labels = new Map<string, string>()
+    const choices = new Set<string>()
+    let hasUnknown = false
+    if (laneMode) for (const session of sessions) {
+      if (!laneRows.has(session.id) && !Object.hasOwn(liveLanes, session.id)) continue
+      const model = antigravityModels[session.id] || formatModelLabel(
+        (contextModels[session.id] || laneRows.get(session.id)?.model || session.agentModel || '').trim() || null
+      )
+      if (model) {
+        labels.set(session.id, model)
+        choices.add(model)
+      } else {
+        hasUnknown = true
+      }
+    }
+    return { labels, choices: [...choices].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), hasUnknown }
+  }, [laneMode, laneRows, liveLanes, sessions, antigravityModels, contextModels])
   const laneAge = laneRecordedAt ? Date.now() - laneRecordedAt.getTime() : 0
   const canvasSort = useViewMode(s => s.kanbanSortByProject[projectId] ?? 'manual')
   const sortMode = taskMode ? 'priority' : canvasSort
@@ -481,13 +526,15 @@ export const KanbanView = memo(function KanbanView({
       const own = vis(sessionIds).flatMap((id) => {
         const card = byId.get(id)
         if (!card) return []
+        const model = laneModels.labels.get(id)
+        if (modelFilter && modelFilter !== (model ? 'model:' + model : 'unknown')) return []
         if (workflowBoard) return !workflow || placement.get(id)?.workflow === workflow ? [card] : []
         return categoryFilter === 'all' ||
           (cardMeta(board, id)?.category ?? parseTaskPlanning(card.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
           ? [card] : []
       })
       const placed = laneBoardColumns(own, laneRows, liveLanes)
-      return { matrix: null, lanes: placed.columns, notLanes: placed.notLanes,
+      return { matrix: null, lanes: placed.columns,
         ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
     }
     if (taskMode) {
@@ -496,7 +543,7 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, modelFilter, laneModels])
 
   // Stable column/card plumbing — every handler the memoized columns receive is identity-stable
   // across renders (the column binds its own id; cards bind theirs).
@@ -594,6 +641,7 @@ export const KanbanView = memo(function KanbanView({
         onLinkDrop={taskMode && linkPage && externalTasks.has(s.id) ? dropOnTask : undefined}
         laneSummary={!laneMode ? undefined : laneRows.has(s.id) ? laneCardSummary(laneRows.get(s.id))
           : Object.hasOwn(liveLanes, s.id) ? LIVE_LANE_SUMMARY : undefined}
+        laneModel={laneModels.labels.get(s.id)}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
@@ -687,29 +735,35 @@ export const KanbanView = memo(function KanbanView({
           window.open(cardLinkHref(linkPage, nodeId), '_blank', 'noopener,noreferrer')
         }
       }] : []),
-      workflowBoard ? { label: 'Open workflow board', icon: <IconExternal />, onClick: () => {
+      ...(workflowBoard && !laneMode ? [{ label: 'Open workflow board', icon: <IconExternal />, onClick: () => {
         window.open(taskBoardHref(workflowBoard, externalTasks.get(nodeId)?.task), '_blank', 'noopener,noreferrer')
-      }} : { type: 'submenu', label: 'Priority', children: [
+      }}] : []),
+      ...(!workflowBoard ? [{ type: 'submenu' as const, label: 'Priority', children: [
         ...PRIORITIES.map(priority => ({
           label: priority.label,
           icon: <span style={{ color: priority.color }}>●</span>,
           onClick: () => commit(setCardPriority(board, nodeId, priority.id))
         })),
         { label: 'Clear', onClick: () => commit(setCardPriority(board, nodeId, null)) }
-      ] },
+      ] }] : []),
       { type: 'separator' },
       { label: 'Delete', icon: <IconTrash />, danger: true, onClick: () => onDeleteNode(nodeId) }
     ]
   }
 
   return (
-    <div className="kanban-overlay">
+    <div className="kanban-overlay" role={laneMode ? 'region' : undefined} aria-label={laneMode ? 'Lanes' : undefined}>
       {/* Title strip: names the board's project AND pushes the columns below the top-right
           controls cluster, so column headers never sit under its icons. */}
-      <div className="kanban-header">
+      <div className={`kanban-header${laneMode ? ' kanban-header--lanes' : ''}`}>
         <span className="kanban-header__dot" style={{ background: projectColor }} />
         <span className="kanban-header__name">{projectName}</span>
-        {(showTaskModes || laneStatus || laneMode) && source !== 'github' && (
+        {laneMode ? (
+          <div className="kanban-board-view" role="group" aria-label="Lanes view">
+            <button type="button" aria-pressed={laneView === 'columns'} onClick={() => setLaneView('columns')}>Columns</button>
+            <button type="button" aria-pressed={laneView === 'lights'} onClick={() => setLaneView('lights')}>Lights</button>
+          </div>
+        ) : showTaskModes && source !== 'github' && (
           <div className="kanban-board-view" role="group" aria-label="Board view">
             <button type="button" aria-pressed={columnMode === 'canvas'}
               title="Drag cards to arrange your groups" onClick={() => setKanbanColumns(projectId, 'canvas')}>Groups</button>
@@ -719,17 +773,13 @@ export const KanbanView = memo(function KanbanView({
               <button type="button" aria-pressed={columnMode === 'stage'}
                 title="Group by Work Board stage" onClick={() => setKanbanColumns(projectId, 'stage')}>Stage</button>
             </>}
-            {(laneStatus || laneMode) && <button type="button" aria-pressed={laneMode}
-              title="Group by live lane status" onClick={() => setKanbanColumns(projectId, 'lanes')}>Lanes</button>}
           </div>
         )}
         {laneRecordedAt && <span className="kanban-lanes-as-of">
           Lanes as of {laneRecordedAt.getHours()}:{String(laneRecordedAt.getMinutes()).padStart(2, '0')}
           {laneAge > 6 * 60 * 1000 && <span className="kanban-lanes-as-of__warning"> · the lane recorder may have stopped</span>}
-          {columnCards.notLanes ? <span title="Plain terminals, notes and browsers are not lanes. They are in Groups.">
-            {' '}· {columnCards.notLanes} {columnCards.notLanes === 1 ? 'card that is not an agent is' : 'cards that are not agents are'} in Groups
-          </span> : null}
         </span>}
+        {laneMode && !laneStatus && !reading && <span className="kanban-lanes-as-of__warning" role="status">Lane directory unavailable</span>}
         {workflowBoard && columnMode === 'canvas' && source !== 'github' && (
           <button type="button" className="kanban-header__new-group" onClick={() => {
             const next = addColumn(board, 'New group', nextColumnColor(board))
@@ -763,17 +813,24 @@ export const KanbanView = memo(function KanbanView({
             }))}
             onClose={() => setBackgroundMenu(null)} />}
         </>}
-        <NewSessionMenu columnId={null} createOptions={createOptions} onCreate={onCreateNode} label="Agents & more" />
-        {workflowBoard && <a className="kanban-github-status" href={workBoardHome ?? workflowBoard} target="_blank" rel="noreferrer">
+        {!laneMode && <NewSessionMenu columnId={null} createOptions={createOptions} onCreate={onCreateNode} label="Agents & more" />}
+        {!laneMode && workflowBoard && <a className="kanban-github-status" href={workBoardHome ?? workflowBoard} target="_blank" rel="noreferrer">
           {workBoardHome ? 'Work Board' : 'Workflow board'} ↗
         </a>}
-        {workflowBoard && !feedAvailable && <span className="kanban-github-status" role="status">{catalog ? 'Work Board unavailable. Showing last known positions.' : 'Work Board unavailable. Reconnecting…'}</span>}
+        {!laneMode && workflowBoard && !feedAvailable && <span className="kanban-github-status" role="status">{catalog ? 'Work Board unavailable. Showing last known positions.' : 'Work Board unavailable. Reconnecting…'}</span>}
         {columnMode === 'canvas' && <select aria-label="Card order" value={sortMode} title="Dragging a card switches to Manual order."
           onChange={e => { const mode = e.target.value; if (mode === 'manual' || mode === 'priority') setKanbanSort(projectId, mode) }}>
           <option value="manual">Manual order</option>
           <option value="priority">{workflowBoard ? 'Work Board urgency' : 'Priority'}</option>
         </select>}
-        {board.github && <KanbanSourceFilter value={source} onChange={setSource} />}
+        {!laneMode && board.github && <KanbanSourceFilter value={source} onChange={setSource} />}
+        {laneMode && <select aria-label="Model" value={modelFilter} onChange={e => setModelFilter(e.target.value)}>
+          <option value="">All models</option>
+          {laneModels.choices.map(model => <option key={model} value={`model:${model}`}>{model}</option>)}
+          {modelFilter.startsWith('model:') && !laneModels.choices.includes(modelFilter.slice(6)) &&
+            <option value={modelFilter}>{modelFilter.slice(6)}</option>}
+          {(laneModels.hasUnknown || modelFilter === 'unknown') && <option value="unknown">Unknown model</option>}
+        </select>}
         {workflowBoard ? <select aria-label="Workflow" value={workflowOptions.includes(workflowFilter) ? workflowFilter : ''}
           onChange={e => setWorkflowFilter(e.target.value)}>
           <option value="">All workflows</option>
@@ -782,8 +839,8 @@ export const KanbanView = memo(function KanbanView({
           <option value="all">All work categories</option>
           {TASK_CATEGORIES.map(category => <option key={category} value={category}>{category.replaceAll('-', ' ')}</option>)}
         </select>}
-        {board.github && github?.loading && <span className="kanban-github-status">Loading GitHub issues…</span>}
-        {board.github && github?.error && (
+        {!laneMode && board.github && github?.loading && <span className="kanban-github-status">Loading GitHub issues…</span>}
+        {!laneMode && board.github && github?.error && (
           <button
             className="kanban-github-status kanban-github-status--error kanban-github-retry"
             onClick={() => setGitHubRetry((value) => value + 1)}
@@ -791,12 +848,12 @@ export const KanbanView = memo(function KanbanView({
             GitHub issues unavailable · Retry
           </button>
         )}
-        {board.github && githubReadOnly && (
+        {!laneMode && board.github && githubReadOnly && (
           <span className="kanban-github-status kanban-github-status--error">
             GitHub issues are read only until configuration and refresh are complete.
           </span>
         )}
-        {(paletteLabels.length > 0 || githubLabels.length > 0 || activeFilter.length > 0) && (
+        {(paletteLabels.length > 0 || (!laneMode && githubLabels.length > 0) || activeFilter.length > 0) && (
           <div className="kanban-header__filter">
             <button
               className={`kanban-filter-btn${activeFilter.length ? ' kanban-filter-btn--on' : ''}`}
@@ -823,8 +880,8 @@ export const KanbanView = memo(function KanbanView({
                       </button>
                     )
                   })}
-                  {githubLabels.length > 0 && <div className="kanban-filter-group">GitHub</div>}
-                  {githubLabels.map((label) => {
+                  {!laneMode && githubLabels.length > 0 && <div className="kanban-filter-group">GitHub</div>}
+                  {!laneMode && githubLabels.map((label) => {
                     const key = `github:${label.name.normalize('NFKC').toLocaleLowerCase('en-US')}`
                     const on = activeFilter.includes(key)
                     return (
@@ -848,11 +905,12 @@ export const KanbanView = memo(function KanbanView({
           </div>
         )}
       </div>
-      <div className={`kanban-board${laneMode ? ' kanban-board--lanes' : columnCards.matrix ? ' kanban-board--matrix' : ''}`}>
-          {columnCards.lanes && !laneStatus ? (
-            // A remembered Lanes choice with nothing read yet. Seven empty columns would read as
-            // "nobody needs you", so say what is true instead.
+      <div className={`kanban-board${laneMode ? ' kanban-board--lanes' : columnCards.matrix ? ' kanban-board--matrix' : ''}${laneMode && laneView === 'lights' ? ' kanban-board--lights' : ''}`}>
+          {columnCards.lanes && reading && !laneStatus ? (
             <p className="kanban-lanes-reading" role="status">Reading lane status…</p>
+          ) : columnCards.lanes && laneView === 'lights' ? (
+            <LaneLights columns={columnCards.lanes} rows={laneRows} models={laneModels.labels} tasks={placement}
+              onOpenTerminal={setModalNodeId} onOpenCanvas={onOpenNode} />
           ) : columnCards.lanes ? <div className="kanban-board__columns kanban-board__columns--lanes">
             {columnCards.lanes.map(column => (
               <section className="kanban-col" aria-label={column.title} key={column.id}>
