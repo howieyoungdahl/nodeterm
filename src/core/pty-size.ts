@@ -13,6 +13,32 @@ export interface PtySize {
   rows: number
 }
 
+/** One subscriber's vote, for `negotiateSize`. */
+export interface SizeVote {
+  size: PtySize
+  /** An open kanban card window (see shared/card-window-viewer.ts). */
+  cardWindow: boolean
+  /** The relay host's detached sink: a real terminal on another machine, never overridden. */
+  relay: boolean
+}
+
+/**
+ * The grid the shared pty runs at.
+ *
+ * Ordinarily the smallest subscriber wins (`effectiveSize`). An open card window is the exception:
+ * it is the session the user explicitly opened to fill a large window, so while one is open and
+ * voting, the pty runs at the smallest CARD WINDOW's grid and every other view renders that grid
+ * (clipped) until the window closes. Without this, a canvas node on another tab or device — often a
+ * background tab nobody is looking at — pinned the card window to a canvas-card-sized box in its
+ * top-left corner (W-1651). The relay sink still always counts: it mirrors a real terminal.
+ */
+export function negotiateSize(votes: Iterable<SizeVote>): PtySize | null {
+  const all = [...votes]
+  const cardWindows = all.filter((v) => v.cardWindow)
+  const counted = cardWindows.length ? all.filter((v) => v.cardWindow || v.relay) : all
+  return effectiveSize(counted.map((v) => v.size))
+}
+
 /** Smallest cols × smallest rows across all subscribers; null when there are none. */
 export function effectiveSize(sizes: Iterable<PtySize>): PtySize | null {
   let cols = Infinity
