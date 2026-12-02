@@ -49,6 +49,19 @@ export function statusViewFor(
   })
 }
 
+/**
+ * The session whose context pill a card or node header shows from hook events, or null.
+ *
+ * Foreground Antigravity owns the pane, exactly as it owns the badge above: it posts no hooks, so
+ * every hook session recorded on its node came from a CLI it started inside the pane (its `codex
+ * exec` reviews, a `claude -p` helper). Reading that session put a second, foreign model pill
+ * (`gpt-6.2-sol`) beside the Antigravity one. The Antigravity pill comes from AntigravityModelChip.
+ */
+export function hookMeterSessionId(status: Pick<AgentNodeStatus, 'sessionId' | 'antigravity'> | undefined): string | null {
+  if (status?.antigravity?.active) return null
+  return status?.sessionId ?? null
+}
+
 /** Does this node show a status badge at all? The same gate the node header uses, so a frame can
  *  never roll up a badge its member does not show — a sticky, an editor or a plain shell has no
  *  hook-fed state and must not be reported as `unknown`. */

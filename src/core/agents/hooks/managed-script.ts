@@ -91,6 +91,7 @@ import { HOOK_CURL_HEADERS_SH } from '../hook-curl-config-sh'
 import { NODE_TOKEN_READ_SH } from '../node-token-sh'
 import { HOOK_ENDPOINT_FALLBACK_SH } from '../hook-endpoint-failover-sh'
 import { CLEANUP_PROCESS_STAMP_SH } from './cleanup-process-sh'
+import { nestedAgentGuardSh } from './nested-agent-sh'
 
 /**
  * Bumped by hand whenever this script's CONTRACT with the server changes. Not a git sha and not a
@@ -158,6 +159,8 @@ export function buildManagedScript(
     '  cat >/dev/null 2>&1 || :',
     '  exit 0',
     'fi',
+    // A CLI started inside the pane's agent inherits the node id but is not the card's session.
+    nestedAgentGuardSh(agentId, !!identityRoot),
     // Capture the Codex ancestor while the hook still belongs to it, before network backgrounding.
     ...(agentId === 'codex' ? [CLEANUP_PROCESS_STAMP_SH] : []),
     '# Sourced with stdout swallowed, not only stderr: SessionStart and UserPromptSubmit are two of',

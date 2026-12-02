@@ -51,15 +51,22 @@ export interface StepRow {
  * last step is a finished tool call, not the closing planner response, is still `working`: the
  * model is writing its next step. A turn whose last step is a usage-limit error is `limit`, and one
  * ending on any other error is over.
+ *
+ * `earlierCommandRunning`: a background command started BEFORE the newest user input is still
+ * running. neonmegasesh, 2026-12-02: a merge script started at step 1242, the user typed twice
+ * (1252), the agent answered "waiting for task-1242" (1260), and the card read IDLE while agy's
+ * footer said `1 task(s)` and the command ran for half an hour. Older RUNNING rows alone do not
+ * prove it: a CLI that exits mid-command leaves its row RUNNING for good (two such rows on this
+ * host, from 11-23 and 11-29), so the caller also requires a live process under agy.
  */
-export function turnFromSteps(steps: readonly StepRow[]): AntigravityTurn | null {
+export function turnFromSteps(steps: readonly StepRow[], earlierCommandRunning = false): AntigravityTurn | null {
   if (steps.length === 0) return null
   const last = steps[steps.length - 1]
   // The model cannot take another step until the limit resets and something wakes it, whatever a
   // background command left behind is still doing.
   if (last.type === ERROR_MESSAGE && last.quota) return 'limit'
   if (steps.some(s => s.status === WAITING)) return 'waiting'
-  if (steps.some(s => ACTIVE.has(s.status))) return 'working'
+  if (earlierCommandRunning || steps.some(s => ACTIVE.has(s.status))) return 'working'
   if (last.type === PLANNER_RESPONSE || last.type === ERROR_MESSAGE || ENDED.has(last.status)) return 'idle'
   return 'working'
 }
@@ -172,6 +179,25 @@ async function processTree(root: number, limit = 64): Promise<number[]> {
   return seen
 }
 
+/** Does the pane's `agy` have a child process (a command it started, still running)? */
+export async function agyHasChild(panePid: number): Promise<boolean> {
+  const children = async (pid: number): Promise<number[]> => {
+    const out: number[] = []
+    try {
+      for (const task of await readdir(`/proc/${pid}/task`)) {
+        const list = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '')
+        for (const child of list.split(/\s+/)) if (/^\d+$/.test(child)) out.push(Number(child))
+      }
+    } catch { /* gone or unreadable */ }
+    return out
+  }
+  for (const pid of await children(panePid)) {
+    const comm = (await readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '')).trim()
+    if (comm === 'agy' && (await children(pid)).length > 0) return true
+  }
+  return false
+}
+
 /** The conversation file the pane's agy holds a presence lock for. Exactly one, or null. */
 export async function conversationForPane(panePid: number): Promise<string | null> {
   const found = new Set<string>()
@@ -194,8 +220,8 @@ function loadSqlite(): Promise<SqliteModule | null> {
   return sqlite
 }
 
-/** Read one conversation file without writing to it. */
-export async function readConversation(path: string): Promise<Pick<AntigravityPane, 'turn' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
+/** Read one conversation file without writing to it. `commandProcess`: agy has a child process. */
+export async function readConversation(path: string, commandProcess = false): Promise<Pick<AntigravityPane, 'turn' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
   const mod = await loadSqlite()
   if (!mod) return {}
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined
@@ -208,13 +234,18 @@ export async function readConversation(path: string): Promise<Pick<AntigravityPa
        WHERE idx >= COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
        ORDER BY idx`
     ).all().map(r => ({ type: Number(r.type), status: Number(r.status), quota: Number(r.quota) === 1 }))
+    const earlier = db.prepare(
+      `SELECT COUNT(*) AS n FROM steps
+       WHERE idx < COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
+         AND status IN (${[...ACTIVE].join(', ')})`
+    ).get() as { n?: number | bigint } | undefined
     const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get() as
       { data?: Uint8Array } | undefined
     const data = row?.data instanceof Uint8Array ? row.data : null
     const model = data ? modelFromGenMetadata(data) : null
     const used = data ? contextFromGenMetadata(data) : null
     const window = geminiWindowFor(model)
-    const turn = turnFromSteps(steps)
+    const turn = turnFromSteps(steps, commandProcess && Number(earlier?.n ?? 0) > 0)
     return {
       ...(turn ? { turn } : {}),
       ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}),
@@ -231,5 +262,5 @@ export async function readConversation(path: string): Promise<Pick<AntigravityPa
 export async function describeAntigravityPane(nodeId: string, panePid: number): Promise<AntigravityPane> {
   const path = Number.isSafeInteger(panePid) && panePid > 1 ? await conversationForPane(panePid) : null
   if (!path) return { nodeId }
-  return { nodeId, conversationId: basename(path, '.db'), ...(await readConversation(path)) }
+  return { nodeId, conversationId: basename(path, '.db'), ...(await readConversation(path, await agyHasChild(panePid))) }
 }

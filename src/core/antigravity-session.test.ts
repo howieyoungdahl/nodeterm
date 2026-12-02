@@ -1,9 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
-import { antigravityModelLabel, modelFromGenMetadata, readConversation, turnFromSteps } from './antigravity-session'
+import { agyHasChild, antigravityModelLabel, modelFromGenMetadata, readConversation, turnFromSteps } from './antigravity-session'
 
 // A gen_metadata row the way agy 1.5.21 writes it: field 3 is the request config and its field 28
 // the model id. Field 1 (the chat) comes first, as in the real rows.
@@ -50,6 +52,36 @@ it('keeps a turn working while a step runs, including a background command after
   expect(turnFromSteps([{ type: 14, status: 3 }, { type: 132, status: 9 }])).toBe('waiting')
   expect(turnFromSteps([{ type: 14, status: 3 }, { type: 132, status: 6 }])).toBe('idle')
   expect(turnFromSteps([])).toBeNull()
+})
+
+// neonmegasesh on 2026-12-02 (steps 1242-1260 of its conversation, types and statuses as stored): the
+// agent started a merge script in the background, the user typed twice, and the agent answered that it
+// was waiting on that task. agy's footer said `1 task(s)`; the card said IDLE.
+const WAITING_ON_TASK: Array<[number, number]> = [[14, 3], [132, 2], [15, 3], [14, 3], [15, 3], [132, 3], [15, 3], [101, 3], [15, 3]]
+
+it('keeps a turn working while a command started before the newest message still runs under agy', async () => {
+  const path = await conversation(WAITING_ON_TASK, 'gemini-4-neon-xhigh')
+  expect((await readConversation(path, true)).turn).toBe('working')
+  // The same RUNNING row with nothing under agy: a CLI that exited mid-command left it behind.
+  expect((await readConversation(path, false)).turn).toBe('idle')
+})
+
+it.skipIf(!existsSync('/proc/self/task'))('sees a command process under the pane’s agy, and none when agy runs nothing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nt-agy-proc-'))
+  dirs.push(dir)
+  await symlink('/bin/sh', join(dir, 'agy'))
+  const pane = (script: string) => spawn('/bin/sh', ['-c', `"${join(dir, 'agy')}" -c '${script}'; :`], { stdio: ['pipe', 'ignore', 'ignore'], detached: true })
+  const settle = () => new Promise(r => setTimeout(r, 300))
+  const busy = pane('sleep 30; :')
+  const quiet = pane('read x')
+  try {
+    await settle()
+    expect(await agyHasChild(busy.pid!)).toBe(true)
+    expect(await agyHasChild(quiet.pid!)).toBe(false)
+  } finally {
+    // Each pane is its own process group: end the shell, agy and the sleep together.
+    for (const p of [busy, quiet]) { try { process.kill(-p.pid!, 'SIGKILL') } catch { /* already gone */ } }
+  }
 })
 
 // How neongrindapproval's conversation ended on 2026-12-01: the usage limit refused the next step,
