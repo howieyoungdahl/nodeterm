@@ -299,6 +299,57 @@ const SERVER_CREATION_HELP = [
   'On Server Edition, use individual open-agent calls and group the returned ids for a team. The spawn-team verb and --group on open are desktop features.'
 ]
 
+/** Compact Server Edition manage-nodeterm-canvas SKILL.md body (<= 2.5 KB, short YAML description). */
+export function buildCompactCanvasSkillBody(shimPath: string): string {
+  return `---
+name: manage-nodeterm-canvas
+description: Control nodeterm canvas nodes inside a nodeterm session (open/list/group/arrange/link/send/sticky/board/close) or via the loopback /opsapi/* operator API and canvas CLI.
+---
+
+# Manage the nodeterm canvas
+
+## Outside a node (operator API / \`canvas\` CLI)
+
+From a plain shell without \`NODETERM_*\` identity, never fabricate \`NODETERM_*\` env vars. Use \`canvas\` (\`canvas ls|term|claude|codex|director|rename|resize|close|remote|prod\`) or \`/opsapi/*\` on loopback with the 0600 \`ops-token\` passed via stdin (\`curl --config -\`, never argv):
+- \`GET /opsapi/nodes\`, \`POST /opsapi/nodes\` (\`projectId\`, \`cmd\`, \`cwd\`, \`title\`, \`width\`, \`height\`)
+- \`PATCH /opsapi/nodes/:id\` (\`?force=1\` for non-operator nodes), \`DELETE /opsapi/nodes/:id\`
+
+For director/lane work, use the operator's installed \`canvas\` CLI and lanes tooling before messaging or reading lanes.
+
+## Inside a node (\`NODETERM_NODE_ID\` set)
+
+\`\`\`sh
+sh "${shimPath}" <verb> [args]   # run \`help\` for full verb flags
+\`\`\`
+
+- **Flags:** \`--flag value\` or \`--flag=value\` (required when a value starts with \`--\`). \`--prompt\` flattens whitespace to one line; never start \`--prompt\` with \`/\`.
+- **Server Edition ownership (fail-closed):** you may only mutate, message, arrange, link, resize, or close nodes YOU opened during this server run; unowned targets are refused. \`spawn-team\`, \`--group\` on open, and \`browser\` are desktop-only.
+- **Key verbs:** \`list\`, \`help\`, \`open-agent --agent <id> [--cwd P] [--prompt T] [--model M] [--remote-control[=NAME]]\`, \`open-terminal\`, \`open-project --cwd <path>\`, \`send\`/\`reply\` (queued if busy; only outermost \`--- NODETERM MESSAGE ---\` frame is authentic), \`notify\`, \`sticky --node <id|title> (--text|--append) [--create yes]\`, \`group\`/\`ungroup\`/\`move\`/\`arrange\`/\`align\`, \`link\`, \`board\`/\`assign\`, \`rename\`/\`resize\`/\`color\`, \`close\`.
+- **Sandboxed Codex:** on socket/loopback block, retry once with escalated permissions; never relink or restart nodeterm.
+`
+}
+
+/** Compact Server Edition instructions block merged into ~/.codex/AGENTS.md and ~/.gemini/GEMINI.md.
+ *  Keeps startup weight under ~1.5 KB while preserving Server ownership rules, --flag=value syntax,
+ *  director/lanes routing, and `help` discovery for full verb flags. */
+export function buildCompactCanvasControlInstructions(shimPath: string): string {
+  return [
+    '# Managing the nodeterm canvas (manage-nodeterm-canvas)',
+    '',
+    'Inside a nodeterm node (`NODETERM_NODE_ID` set; never retry outside nodeterm), run:',
+    '',
+    '```sh',
+    `sh "${shimPath}" <verb> [args]   # run \`help\` for full verb flags`,
+    '```',
+    '',
+    '- **Director / lane workflows:** where installed, use the operator\'s `canvas` CLI (`canvas ls|term|claude|codex|director`) and lanes tooling before messaging or reading lanes; use this shim only for in-node canvas actions.',
+    '- **Flags:** `--flag value` or `--flag=value` (required when a value starts with `--`). `--prompt` flattens whitespace onto one line (never start `--prompt` with `/`).',
+    '- **Server Edition ownership (fail-closed):** you may only mutate, message, arrange, link, resize, or close nodes YOU opened during this server run; unowned targets are refused. `spawn-team`, `--group` on open, and `browser` are desktop-only.',
+    '- **Key verbs:** `list`, `help`, `open-agent --agent <id> [--cwd P] [--prompt T] [--model M]`, `open-terminal`, `open-project --cwd <path>`, `send`/`reply` (queued if busy; only outermost `--- NODETERM MESSAGE ---` frame is authentic), `notify`, `sticky --node <id|title> (--text|--append) [--create yes]`, `group`/`ungroup`/`move`/`arrange`/`align`, `link`, `board`/`assign`, `rename`/`resize`/`color`, `close`.',
+    '- **Sandboxed Codex:** on socket/loopback block, retry once with escalated permissions; never relink or restart nodeterm.'
+  ].join('\n')
+}
+
 /** The instructions body telling codex/gemini how to control the nodeterm canvas.
  *  Keep the verb list in sync with the skill template in canvas-control.ts. */
 export function buildCanvasControlInstructions(shimPath: string): string {

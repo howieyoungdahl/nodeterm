@@ -76,6 +76,21 @@ export function mergeInstructionsBlock(existing: string, block: string): string 
   return existing + sep + full + '\n'
 }
 
+/** Compact Server Edition linked-context block merged into ~/.codex/AGENTS.md and ~/.gemini/GEMINI.md. */
+export function buildCompactLinkedContextInstructions(shimPath: string): string {
+  return [
+    '# Reading linked nodeterm nodes (get-linked-context)',
+    '',
+    'Inside a nodeterm session (`NODETERM_NODE_ID` set), read linked nodes on demand (nothing is pushed; do not retry if unlinked):',
+    '',
+    '```sh',
+    `sh "${shimPath}" list | summary --node <id|title> | transcript --node <id|title> | terminal --node <id|title>`,
+    '```',
+    '',
+    'Sandboxed Codex: on socket/loopback block, retry once with escalated permissions; never relink or restart nodeterm.'
+  ].join('\n')
+}
+
 /** The instructions body telling codex/gemini how to read linked-node context. */
 export function buildLinkedContextInstructions(shimPath: string): string {
   return [

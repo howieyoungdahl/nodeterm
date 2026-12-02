@@ -85,7 +85,8 @@ export function initServerContextLink(deps: ServerContextLinkDeps): {
   // No remote deps: the Server Edition runs ON the host whose transcripts and tmux it reads, so
   // the local-only behavior is the complete answer (SSH projects are a desktop-only concept here).
   initContextLink(deps.ptyManager, {}, {
-    installAgentIntegrations: deps.installAgentIntegrations
+    installAgentIntegrations: deps.installAgentIntegrations,
+    compactInstructions: true
   })
 
   // Skip a rewrite when nothing a link document depends on has changed. The map alone is not the

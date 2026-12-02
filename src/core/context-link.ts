@@ -23,6 +23,7 @@ import type { ContextLinkMap } from '../shared/types'
 import { type PtyManager } from './pty-manager'
 import { TMUX_SOCKET } from './tmux-naming'
 import {
+  buildCompactLinkedContextInstructions,
   buildContextShimScript,
   buildContextLinkSkillBody,
   buildLinkDoc,
@@ -87,8 +88,10 @@ function installSkill(): void {
 
 // Codex/Gemini/opencode have no skill system — merge an instructions block into their global
 // instruction files instead (marker-delimited, idempotent, other content preserved).
-function installAgentInstructions(): void {
-  const block = buildLinkedContextInstructions(cliShimPath())
+function installAgentInstructions(compact = false): void {
+  const block = compact
+    ? buildCompactLinkedContextInstructions(cliShimPath())
+    : buildLinkedContextInstructions(cliShimPath())
   const targets = [
     path.join(os.homedir(), '.codex', 'AGENTS.md'),
     path.join(os.homedir(), '.gemini', 'GEMINI.md'),
@@ -282,7 +285,7 @@ export function setContextLinks(map: ContextLinkMap): Promise<void> {
 export function initContextLink(
   ptyManager: PtyManager,
   platformDeps: ContextLinkDeps = {},
-  options: { installAgentIntegrations?: boolean } = {}
+  options: { installAgentIntegrations?: boolean; compactInstructions?: boolean } = {}
 ): void {
   pty = ptyManager
   deps = platformDeps
@@ -297,7 +300,7 @@ export function initContextLink(
     writeCliFiles()
     if (options.installAgentIntegrations !== false) {
       installSkill()
-      installAgentInstructions()
+      installAgentInstructions(Boolean(options.compactInstructions))
     }
   } catch (e) {
     console.error('[context-link] setup failed', e)

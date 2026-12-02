@@ -38,6 +38,8 @@ const managed = (creationId: string) => ({ 'task-id': 'explicit-fixture-task', '
   owner: 'Fixture assistant', workstream: 'test', 'functional-role': 'review', 'organization-project': 'p1' })
 import { DEFAULT_SETTINGS, type Project, type Settings, type Workspace } from '../shared/types'
 import { initServerCanvasControl, type ServerCanvasControl } from './canvas-control'
+import { buildCompactCanvasControlInstructions, mergeCanvasControlBlock } from '../core/canvas-control-core'
+import { buildCompactLinkedContextInstructions, mergeInstructionsBlock } from '../core/context-link-core'
 
 describe('initServerCanvasControl', () => {
   let dataDir = ''
@@ -200,9 +202,14 @@ describe('initServerCanvasControl', () => {
     expect(fs.statSync(shim).mode & 0o111).not.toBe(0)
     const accountDir = path.join(dataDir, 'test-account')
     runtime.installSkillInto(accountDir)
-    expect(
-      fs.readFileSync(path.join(accountDir, 'skills', 'manage-nodeterm-canvas', 'SKILL.md'), 'utf8')
-    ).toContain(shim)
+    const installedSkill = fs.readFileSync(
+      path.join(accountDir, 'skills', 'manage-nodeterm-canvas', 'SKILL.md'),
+      'utf8'
+    )
+    expect(installedSkill).toContain(shim)
+    expect(installedSkill).toContain('/opsapi/*')
+    expect(installedSkill).toContain('lanes tooling')
+    expect(Buffer.byteLength(installedSkill, 'utf8')).toBeLessThanOrEqual(2500)
 
     const opened = await runtime.handler({
       verb: 'open-agent',
@@ -485,5 +492,31 @@ describe('initServerCanvasControl', () => {
     expect(published.nodes.map((n) => n.id)).toContain(openedId)
     // The one that must NOT happen: nothing this factory writes is an "another device" edit.
     expect(fake.sent.filter((e) => e.channel === IPC.workspaceExternalChange)).toEqual([])
+  })
+
+  it('keeps Server Edition compact instructions <= 2.5 KB total and replaces prior bloated blocks', () => {
+    const legacy = [
+      '<!-- nodeterm:get-linked-context:start -->',
+      'x'.repeat(2000),
+      '<!-- nodeterm:get-linked-context:end -->',
+      '',
+      '<!-- nodeterm:manage-canvas:start -->',
+      'y'.repeat(21000),
+      '<!-- nodeterm:manage-canvas:end -->'
+    ].join('\n')
+    const afterLink = mergeInstructionsBlock(
+      legacy,
+      buildCompactLinkedContextInstructions('/home/user/.nodeterm-server/context-links/context.sh')
+    )
+    const afterBoth = mergeCanvasControlBlock(
+      afterLink,
+      buildCompactCanvasControlInstructions('/home/user/.nodeterm-server/canvas-control/nodeterm.sh')
+    )
+    expect(Buffer.byteLength(afterBoth, 'utf8')).toBeLessThanOrEqual(2500)
+    expect(afterBoth).toContain('lanes tooling')
+    expect(afterBoth).toContain('--flag=value')
+    expect(afterBoth).toContain('help')
+    expect(afterBoth).not.toContain('xxxx')
+    expect(afterBoth).not.toContain('yyyy')
   })
 })
