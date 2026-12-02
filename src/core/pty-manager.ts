@@ -69,7 +69,8 @@ import { encodeSendKeysHex } from './tmux-control'
 import { releasePty, type ReleasablePty } from './pty-release'
 import { TerminalReplies } from './terminal-replies'
 import { terminateWindowsProcessTree } from '../session-host/windows-process-tree'
-import { effectiveSize, type PtySize } from './pty-size'
+import { effectiveSize, negotiateSize, type PtySize } from './pty-size'
+import { isCardWindowViewer } from '../shared/card-window-viewer'
 import { machOArch, archMismatch } from './macho-arch'
 import { writeScrollback, readScrollback, deleteScrollback } from './scrollback-store'
 import { claudeConfigDirFor } from './claude-config-dir'
@@ -3633,7 +3634,14 @@ export class PtyManager {
    *    solo user is never sent a `pty:size` at all — the single-user path is unchanged.
    */
   private applySize(sessionId: string, session: Session): void {
-    const size = effectiveSize(session.sizes.values())
+    // An open card window outranks the other views (see `negotiateSize`, W-1651).
+    const size = negotiateSize(
+      [...session.sizes].map(([sub, vote]) => ({
+        size: vote,
+        cardWindow: sub !== null && isCardWindowViewer(subViewer(sub)),
+        relay: sub === null
+      }))
+    )
     // Nobody is looking (every subscriber is parked, or none has reported a fit yet): leave the
     // pty at whatever size it has. Resizing it to a default here would garble the parked xterms'
     // buffers and the tmux pane behind them for no viewer's benefit.

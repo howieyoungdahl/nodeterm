@@ -46,6 +46,7 @@ import {
   sshConnectionScope
 } from '../../nodes/TerminalNode'
 import { buildSshArgs, type SshConnection } from '@shared/ssh'
+import { cardWindowViewerId } from '@shared/card-window-viewer'
 
 /** The subset of a node's `data` a SECOND client needs to attach to its session the same way the
  *  canvas TerminalNode does. Canvas fills it from the node's data; sticky/chat cards pass `{}`. */
@@ -165,8 +166,9 @@ export function ModalTerminal({ nodeId, spawn, searchOpen, onCloseSearch }: Moda
 
   useEffect(() => {
     // A unique viewerId per mount: the core namespaces it per connection, so uniqueness only has to
-    // hold within THIS window. It makes the modal a second subscriber of the node's shared session.
-    const viewerId = `modal-${nodeId}-${Math.random().toString(36).slice(2, 8)}`
+    // hold within THIS window. It makes the modal a second subscriber of the node's shared session,
+    // and its card-window prefix gives this view's grid precedence (core `negotiateSize`).
+    const viewerId = cardWindowViewerId(nodeId)
     const transport = new LocalTransport(api, viewerId)
     const s = useSettings.getState().settings
     // Appearance comes from the SAME source as the canvas node's terminal — this modal is a second
@@ -341,8 +343,8 @@ export function ModalTerminal({ nodeId, spawn, searchOpen, onCloseSearch }: Moda
           term.write('\r\n\x1b[90m[session ended]\x1b[0m\r\n')
         )
       )
-      // The pty runs at the SMALLEST subscriber's grid; render exactly what it tells us and letterbox
-      // the rest (the canvas node votes independently — the modal's smaller pane may shrink it).
+      // The pty runs at the smallest CARD WINDOW's grid while one is open (core `negotiateSize`), so
+      // this is normally our own fit; another card window on a smaller screen can still shrink it.
       if (transport.onSize)
         cleanups.push(
           transport.onSize(res.sessionId, (size) => term.resize(size.cols, size.rows))
@@ -385,13 +387,25 @@ export function ModalTerminal({ nodeId, spawn, searchOpen, onCloseSearch }: Moda
       // CO_ATTACH_MOUSE_SEQ). Painting content first, then the modes, keeps the seed untouched.
       if (res.coAttachMouse) term.write(CO_ATTACH_MOUSE_SEQ)
 
-      const ro = new ResizeObserver(() => {
+      // Size vote. A card window outranks every other view of the session, so while this tab is
+      // hidden it must not vote at all (null = "subscribed, not looking"): a card window left open in
+      // a background tab would otherwise hold the session at its grid over the canvas the user IS
+      // looking at. Back in view it refits and votes again.
+      const report = () => {
+        if (!sessionId) return
+        if (document.hidden) {
+          transport.resize(sessionId, null, null)
+          return
+        }
         fit.fit()
-        if (sessionId) transport.resize(sessionId, term.cols, term.rows)
-      })
+        transport.resize(sessionId, term.cols, term.rows)
+      }
+      const ro = new ResizeObserver(report)
       ro.observe(hostRef.current!)
       cleanups.push(() => ro.disconnect())
-      transport.resize(res.sessionId, term.cols, term.rows)
+      document.addEventListener('visibilitychange', report)
+      cleanups.push(() => document.removeEventListener('visibilitychange', report))
+      report()
       term.focus()
     })()
 
@@ -425,7 +439,7 @@ export function ModalTerminal({ nodeId, spawn, searchOpen, onCloseSearch }: Moda
     if (!metricsChanged) return
     fitRef.current?.fit()
     const sid = sessionIdRef.current
-    if (sid) transportRef.current?.resize(sid, term.cols, term.rows)
+    if (sid && !document.hidden) transportRef.current?.resize(sid, term.cols, term.rows)
   }, [visual])
 
   // File drop → paste the path(s) into the co-attached session, just like the canvas node.

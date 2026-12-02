@@ -906,6 +906,40 @@ describe('size negotiation: smallest subscriber wins', () => {
     expect(spawned[0].resizes.at(-1)).toEqual({ cols: 120, rows: 40 })
     expect(spawned[0].resizes.some((r) => r.cols === 1 || r.rows === 1)).toBe(false)
   })
+
+  // ── W-1651: an open card window gets its whole body ──────────────────────────────────────
+  // A user opened a Codex card's window (~186x50) while another tab still had that node on its
+  // canvas (89x23). Smallest-wins pinned the window's terminal to an 89x23 box in its top-left.
+  it('an open card window sets the grid over a smaller canvas view on another client, until it closes', async () => {
+    const m = await manager()
+    const { sessionId } = await create(ALICE, 89, 23) // another tab's canvas node
+    const modal = 'modal-node-1-abc123'
+    await fake.handlers[IPC.ptyCreate](BOB, { cols: 186, rows: 50, persistKey: 'node-1', viewerId: modal })
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 186, rows: 50 })
+    // The canvas view is told to render the window's grid (it clips); the window renders its own.
+    expect(sizes(sessionId).at(-1)).toMatchObject({ to: ALICE, args: [{ cols: 186, rows: 50 }] })
+
+    m.resize(BOB, sessionId, 120, 40, modal) // window restored to a smaller size
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 120, rows: 40 })
+
+    m.resize(BOB, sessionId, null, null, modal) // window's tab hidden → it stops voting
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 89, rows: 23 })
+    m.resize(BOB, sessionId, 186, 50, modal) // back in view
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 186, rows: 50 })
+
+    m.kill(BOB, sessionId, modal) // window closed → ordinary smallest-wins again
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 89, rows: 23 })
+  })
+
+  it('two open card windows still share the smaller grid', async () => {
+    const m = await manager()
+    const { sessionId } = await create(ALICE, 89, 23)
+    await fake.handlers[IPC.ptyCreate](ALICE, { cols: 186, rows: 50, persistKey: 'node-1', viewerId: 'modal-node-1-a' })
+    await fake.handlers[IPC.ptyCreate](BOB, { cols: 150, rows: 60, persistKey: 'node-1', viewerId: 'modal-node-1-b' })
+    expect(spawned[0].resizes.at(-1)).toEqual({ cols: 150, rows: 50 })
+    expect(m).toBeDefined()
+    expect(sessionId).toBeTruthy()
+  })
 })
 
 // ── A node DELETED while somebody else is watching it ─────────────────────────────────────────
