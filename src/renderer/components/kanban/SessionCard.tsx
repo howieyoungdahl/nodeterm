@@ -7,7 +7,7 @@ import { LabelChips } from './LabelChips'
 import type { KanbanSession } from './KanbanView'
 import type { AgentId } from '@shared/agents/config'
 import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
-import { showsStatus } from '../../lib/nodeStatusView'
+import { hookMeterSessionId, showsStatus } from '../../lib/nodeStatusView'
 import { CardRoleChip } from '../CardRoleChip'
 import { OrganizationBadge } from '../OrganizationBadge'
 import { TaskPlanningBadge } from '../TaskPlanningBadge'
@@ -106,8 +106,9 @@ export const SessionCard = memo(function SessionCard({
   const priority = externalBoard ? undefined : effectivePriority(meta, session.taskPlanning, priorityNow)
   // The account chip counts as detail in its own right: a card whose only thing to say is "this
   // one is on the other Claude login" is exactly the card that must say it.
+  const meterSessionId = hookMeterSessionId(status)
   const hasDetail =
-    !!status?.sessionId || !!sessionLabel || !!accountChip || stickyPreview.includes('\n')
+    !!meterSessionId || !!sessionLabel || !!accountChip || stickyPreview.includes('\n')
   return (
     <div
       className={`kanban-card kanban-card--session${dragging ? ' kanban-card--dragging' : ''}${
@@ -252,7 +253,7 @@ export const SessionCard = memo(function SessionCard({
             <span className="kanban-card__stickytext">{stickyPreview}</span>
           ) : (
             <>
-              <ContextMeter sessionId={status?.sessionId ?? null} />
+              <ContextMeter sessionId={meterSessionId} />
               <AccountChip chip={accountChip} />
               {sessionLabel && (
                 <span className="kanban-card__session" title={sessionLabel}>

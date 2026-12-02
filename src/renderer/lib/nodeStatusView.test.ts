@@ -3,6 +3,7 @@ import { NODE_STATUS_STALE_MS } from '@shared/node-status'
 import type { AgentNodeStatus } from '../state/agentStatus'
 import {
   groupStatusRollUp,
+  hookMeterSessionId,
   rollUpFromSignature,
   rollUpSignature,
   showsStatus,
@@ -100,6 +101,21 @@ describe('statusViewFor', () => {
       pane: 'unknown'
     }
     expect(statusViewFor(status, NOW).kind).toBe('unknown')
+  })
+})
+
+describe('hookMeterSessionId', () => {
+  // neonmegasesh, 2026-12-01: agy in the foreground, and the hook session a codex exec review it
+  // started had posted under the same node. The card showed `Neon 4 xhigh` AND `gpt-6.2-sol`.
+  const child: AgentNodeStatus = { unread: false, agentId: 'codex', sessionId: '01a23410-a5e8-7051-b91a-c7f1b49b4461' }
+
+  it('shows no hook pill while Antigravity is in the foreground', () => {
+    expect(hookMeterSessionId({ ...child, antigravity: { active: true, observedAt: NOW } })).toBeNull()
+  })
+
+  it('returns to the hook session once Antigravity has exited the pane', () => {
+    expect(hookMeterSessionId({ ...child, antigravity: { active: false, observedAt: NOW } })).toBe(child.sessionId)
+    expect(hookMeterSessionId(child)).toBe(child.sessionId)
   })
 })
 

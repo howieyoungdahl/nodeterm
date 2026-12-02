@@ -8,6 +8,7 @@ import { useProjectTaskLink, taskBoardHref, taskDisplayTitle } from '../../state
 import { TaskPlanningBadge } from '../TaskPlanningBadge'
 import { AccountChip, useAccountChip } from '../AccountChip'
 import { useAgentStatus } from '../../state/agentStatus'
+import { hookMeterSessionId } from '../../lib/nodeStatusView'
 import { useCardPanel } from '../../state/cardPanel'
 import {
   useCardModalSize,
@@ -60,7 +61,7 @@ export function CardModal({ session, columnTitle, board, onChangeBoard, onClose,
   // Sticky body: rendered markdown until clicked, the plain textarea while editing (mirrors
   // StickyNode's toggle, so the canvas and the card can't disagree about how a note reads).
   const [editingNote, setEditingNote] = useState(false)
-  const agentSessionId = useAgentStatus((st) => st.byId[session.id]?.sessionId)
+  const agentSessionId = useAgentStatus((st) => hookMeterSessionId(st.byId[session.id]))
   // Same chip as the card and the canvas node header — the modal is where a user checks WHICH
   // session this is, so the account belongs in its header chips, not only two views away.
   const observedAccount = useAgentStatus((st) => st.byId[session.id]?.account)
