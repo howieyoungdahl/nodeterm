@@ -8776,13 +8776,19 @@ button.group-node__setup:disabled {
   font-size: 12px;
   color: rgba(var(--tint-rgb), 0.4);
 }
+.kanban-board__columns--lanes .kanban-col__header { flex-wrap: wrap; row-gap: 2px; }
+.kanban-col__unexplained {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--caution);
+}
 .kanban-board__columns--lanes .kanban-col__header,
 .kanban-board__columns--lanes .kanban-col__title { cursor: default; }
 .kanban-board__columns--lanes {
   display: grid;
-  grid-template-columns: repeat(6, minmax(190px, 1fr));
+  grid-template-columns: repeat(7, minmax(170px, 1fr));
   width: 100%;
-  min-width: calc(6 * 190px + 5 * 12px);
+  min-width: calc(7 * 170px + 6 * 12px);
   height: 100%;
 }
 .kanban-board__columns--lanes .kanban-col {
@@ -8997,7 +9003,8 @@ button.group-node__setup:disabled {
 .lane-light--needs-you { background: var(--caution); border-radius: 2px; transform: rotate(45deg) scale(0.82); }
 .lane-light--waiting { border: 2px solid var(--accent-text); }
 .lane-light--parked { border: 2px solid var(--lane-map-parked); border-radius: 2px; }
-.lane-light--done { border-radius: 0; clip-path: polygon(15% 43%, 40% 65%, 84% 12%, 100% 26%, 42% 96%, 0 59%); background: var(--success); }
+.lane-light--your-turn { border: 2px solid var(--caution); }
+.lane-light--replaced { border: 2px solid var(--muted); opacity: 0.5; }
 .lane-light--idle { border: 2px dashed var(--muted); }
 .lane-lights__edge {
   box-sizing: border-box;
