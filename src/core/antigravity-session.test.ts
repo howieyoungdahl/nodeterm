@@ -127,12 +127,10 @@ it('keeps a closed turn working while a command it sent to the background has no
   expect((await readConversation(done, true)).turn).toBe('idle')
 })
 
-it('keeps a closed turn working while a chat it messaged has not answered', async () => {
+it('does not keep a closed turn working on a chat it messaged: nothing bounds that wait', async () => {
   const peer = '11111111-2222-3333-4444-555555555555'
   const asked: Array<[number, number, string?]> = [[14, 3], [132, 3, `send_message {"Recipient":"${peer}"}`], [15, 3, 'Asked the worker.']]
-  expect((await readConversation(await conversation(asked))).turn).toBe('working')
-  const answered = await conversation([...asked, [101, 3, `message from sender=${peer} reads ok`], [15, 3, 'Done.']])
-  expect((await readConversation(answered)).turn).toBe('idle')
+  expect((await readConversation(await conversation(asked), true)).turn).toBe('idle')
 })
 
 it('reads a reply that calls a tool as mid-turn', async () => {

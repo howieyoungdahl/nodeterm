@@ -36,10 +36,8 @@ const ERROR_MESSAGE = 17
 const SYSTEM_MESSAGE = 101
 const TOOL = 132
 // A background command's step names its task by the step's own index; agy wakes the CLI with this
-// system message when it is done. A peer chat's message names its sender. (agy 1.5.21.)
+// system message when it is done. (agy 1.5.21.)
 const TASK_DONE = /Task id "[0-9a-fA-F-]{36}\/task-(\d+)" finished/g
-const RECIPIENT = /"Recipient":"([0-9a-fA-F-]{36})"/g
-const SENDER = /sender=([0-9a-fA-F-]{36}) /g
 const ACTIVE = new Set([1, 2, 8, 11])
 const WAITING = 9
 const ENDED = new Set([6, 7, 12])
@@ -86,9 +84,9 @@ export function turnFromSteps(
   if (steps.some(s => s.status === WAITING)) return 'waiting'
   if (earlierCommandRunning || steps.some(s => ACTIVE.has(s.status))) return 'working'
   if (last.type === PLANNER_RESPONSE && !ENDED.has(last.status)) {
-    // A reply that calls a tool is mid-turn. A closing reply still has work under way when a
-    // command it sent to the background has not finished or a chat it messaged has not answered:
-    // either wakes the CLI, and agy's own footer counts the task. Two cards read IDLE there on
+    // A reply that calls a tool is mid-turn. A closing reply still has work under way while a
+    // command it sent to the background runs: its finish wakes the CLI, and agy's own footer counts
+    // the task. Two cards read IDLE there on
     // 2026-12-03 while their agents' work ran on.
     return last.callsTool || waitsOnWork ? 'working' : 'idle'
   }
@@ -160,33 +158,20 @@ export function replyCallsTool(payload: Uint8Array): boolean {
   }
 }
 
-/** What a turn that closed with a reply still has under way: a command it sent to the background
- *  with no finished message while agy has a process under it, or a chat it messaged since the newest
- *  user input that has not replied since. */
-function waitsOnWork(db: InstanceType<SqliteModule['DatabaseSync']>, conversation: string, commandProcess: boolean): boolean {
+/** Whether a turn that closed with a reply still has a command it sent to the background running:
+ *  a task with no finished message while agy has a process under it. A chat it messaged is not
+ *  counted: nothing bounds a wait on a peer that never replies, and WORKING must not outlive the
+ *  work (the lane directory reports that wait separately). */
+function backgroundRunning(db: InstanceType<SqliteModule['DatabaseSync']>, conversation: string, commandProcess: boolean): boolean {
+  if (!commandProcess) return false
   const text = (b: unknown): string => (b instanceof Uint8Array ? new TextDecoder('latin1').decode(b) : '')
-  const newest = `COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)`
-  if (commandProcess) {
-    const started = new Set(db.prepare(
-      `SELECT idx FROM steps WHERE step_type = ${TOOL} AND instr(step_payload, CAST(? || idx AS BLOB)) > 0`
-    ).all(`${conversation}/task-`).map(r => Number(r.idx)))
-    for (const r of db.prepare(
-      `SELECT step_payload AS p FROM steps WHERE step_type = ${SYSTEM_MESSAGE} AND instr(step_payload, CAST('Task id "' AS BLOB)) > 0`
-    ).all()) for (const m of text(r.p).matchAll(TASK_DONE)) started.delete(Number(m[1]))
-    if (started.size > 0) return true
-  }
-  const sent = new Map<string, number>()
+  const started = new Set(db.prepare(
+    `SELECT idx FROM steps WHERE step_type = ${TOOL} AND instr(step_payload, CAST(? || idx AS BLOB)) > 0`
+  ).all(`${conversation}/task-`).map(r => Number(r.idx)))
   for (const r of db.prepare(
-    `SELECT idx, step_payload AS p FROM steps WHERE idx >= ${newest} AND step_type = ${TOOL}
-       AND instr(step_payload, CAST('send_message' AS BLOB)) > 0 ORDER BY idx`
-  ).all()) for (const m of text(r.p).matchAll(RECIPIENT)) sent.set(m[1].toLowerCase(), Number(r.idx))
-  for (const r of db.prepare(
-    `SELECT idx, step_payload AS p FROM steps WHERE idx >= ${newest} AND step_type = ${SYSTEM_MESSAGE}`
-  ).all()) for (const m of text(r.p).matchAll(SENDER)) {
-    const at = sent.get(m[1].toLowerCase())
-    if (at !== undefined && at < Number(r.idx)) sent.delete(m[1].toLowerCase())
-  }
-  return sent.size > 0
+    `SELECT step_payload AS p FROM steps WHERE step_type = ${SYSTEM_MESSAGE} AND instr(step_payload, CAST('Task id "' AS BLOB)) > 0`
+  ).all()) for (const m of text(r.p).matchAll(TASK_DONE)) started.delete(Number(m[1]))
+  return started.size > 0
 }
 
 /** The model id of one `gen_metadata` row (field 3 → 28), when it is a plain model id. */
@@ -311,7 +296,7 @@ export async function readConversation(path: string, commandProcess = false): Pr
       const payload = (db.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(rows[rows.length - 1].idx as number) as
         { p?: unknown } | undefined)?.p
       last.callsTool = payload instanceof Uint8Array && replyCallsTool(payload)
-      if (!last.callsTool) waits = waitsOnWork(db, basename(path, '.db'), commandProcess)
+      if (!last.callsTool) waits = backgroundRunning(db, basename(path, '.db'), commandProcess)
     }
     const earlier = db.prepare(
       `SELECT COUNT(*) AS n FROM steps
