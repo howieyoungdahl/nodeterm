@@ -203,16 +203,17 @@ describe('normalizeClaude — async subagents', () => {
 // Measured on Claude Code 2.1.332 (W-1675): a subagent's own tool events reach the parent's
 // hooks with the PARENT session_id plus the child's agent_id/agent_type. The reported case: the
 // parent's turn ended with a question (Stop → done) while a background Agent kept calling tools,
-// and every child tool event flipped the card back to WORKING until the child finished.
-describe('normalizeClaude — a background subagent after the parent turn ended', () => {
+// and every child tool event flipped the card back to WORKING until the child finished. The gate
+// itself lives in reduceEntry and the Canvas listener (agent-status-mirror.test.ts).
+describe("normalizeClaude — a subagent's own events", () => {
   const child = { session_id: 's1', agent_id: 'a535a086346d78184', agent_type: 'general-purpose' }
 
-  it("the child's own tool events do not drive the parent state", () => {
+  it("flags the child's tool events, so they cannot reopen a finished turn", () => {
     for (const hook_event_name of ['PreToolUse', 'PostToolUse']) {
       const e = normalizeClaude(
         env({ ...child, hook_event_name, tool_name: 'Bash', tool_use_id: 't9', tool_input: { command: 'echo hi' } })
       )
-      expect(e).toBeNull()
+      expect(e).toMatchObject({ kind: 'state', state: 'working', child: true })
     }
     const ack = normalizeClaude(
       env({
@@ -223,15 +224,18 @@ describe('normalizeClaude — a background subagent after the parent turn ended'
         tool_response: { isAsync: true, status: 'async_launched' }
       })
     )
-    expect(ack).toBeNull()
+    expect(ack).toMatchObject({ kind: 'state', state: 'working', child: true })
+    const answered = normalizeClaude(env({ ...child, hook_event_name: 'PermissionRequest', nodeterm_answered: 'allow' }))
+    expect(answered).toMatchObject({ kind: 'state', state: 'working', child: true })
   })
 
-  it('the same tool events from the parent turn stay working', () => {
+  it("the parent turn's own events carry no flag", () => {
     const e = normalizeClaude(env({ session_id: 's1', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' }))
     expect(e).toMatchObject({ kind: 'state', state: 'working' })
+    expect(e?.child).toBeUndefined()
   })
 
-  it("a child's fan-out, background shell and permission request still pass", () => {
+  it("a child's fan-out, background shell and permission request pass as before; its StopFailure is not the turn's", () => {
     expect(
       normalizeClaude(env({ ...child, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 't11', tool_input: { description: 'nested' } }))
     ).toMatchObject({ kind: 'subagent-start', toolUseId: 't11' })
@@ -242,6 +246,7 @@ describe('normalizeClaude — a background subagent after the parent turn ended'
       kind: 'state',
       state: 'blocked'
     })
+    expect(normalizeClaude(env({ ...child, hook_event_name: 'StopFailure' }))).toBeNull()
   })
 })
 

@@ -527,6 +527,11 @@ export function reduceEntry(
     // move a node that is still `working`. A node that is blocked/waiting is ALSO idle at the
     // prompt — clearing it there would drop a live approval — and one already done needs nothing.
     if (ev.idle && prev?.state !== 'working') return next
+    // A subagent's `working` (Claude tags its hooks `agent_id`) keeps a working node fresh and may
+    // clear a needs-you, but never reopens a node whose own turn is over: a background child keeps
+    // calling tools after the parent's Stop, and that is not the parent working (W-1675).
+    if (ev.child && ev.state === 'working' && prev?.state !== 'working' && prev?.state !== 'blocked' && prev?.state !== 'waiting')
+      return next
     // An unanswered Codex `request_user_input`: the ask arrives as waiting+awaitingInput and the
     // turn's OWN Stop follows as `done` before the user answers (the ask ends the turn; the answer
     // opens a new one). That done must not flip the node green over a live question — hold

@@ -10695,6 +10695,21 @@ export function Canvas() {
           // working node: blocked/waiting is also "idle at the prompt", and clearing it there
           // would drop a live approval off the badge. Same rule as the mirror's reduceEntry.
           const stuckRescueSkip = e.idle === true && cs.byId[e.nodeId]?.state !== 'working'
+          // A subagent's `working` never reopens a node whose own turn is over (same rule as the
+          // mirror's reduceEntry). It still proves the CLI holds live work, which Eco and the bulk
+          // restart must not `/exit`: the parent's fan-out card may already be gone (a new prompt
+          // clears it) while the child runs on, so stamp the node as a background task does.
+          const prevState = cs.byId[e.nodeId]?.state
+          if (
+            e.child === true &&
+            e.state === 'working' &&
+            prevState !== 'working' &&
+            prevState !== 'blocked' &&
+            prevState !== 'waiting'
+          ) {
+            if (cs.byId[e.nodeId]?.backgroundTaskAt === undefined) cs.markBackgroundTask(e.nodeId)
+            break
+          }
           // `pendingId` (deterministic approvals) rides a `blocked` event; the store keeps it only
           // while blocked so the header's Approve/Deny buttons appear + vanish with the state.
           // `e.verified` is the identity evidence for this very transition (hook-server labels it);

@@ -1756,6 +1756,38 @@ describe('stale-working sweep (shared/agents/stale)', () => {
 })
 
 
+// W-1675: a background subagent keeps calling tools after the parent's Stop. Its events arrive
+// flagged `child` (normalizeClaude) and must not reopen the finished turn — the reported case was
+// a card that had asked the user a question reading WORKING until the child finished.
+describe('a subagent event (child) on the parent node', () => {
+  it('never reopens a finished turn, and leaves its clock alone', () => {
+    const done = reduceEntry(reduceEntry(undefined, ev({ state: 'working' }), 1000), ev({ state: 'done' }), 2000)
+    const next = reduceEntry(done, ev({ state: 'working', child: true }), 60_000)
+    expect(next.state).toBe('done')
+    expect(next.updatedAt).toBe(2000)
+    expect(reduceEntry(undefined, ev({ state: 'working', child: true }), 1000).state).toBeUndefined()
+  })
+
+  it('keeps a running turn fresh, so a long foreground subagent is not swept as stale', () => {
+    const working = reduceEntry(undefined, ev({ state: 'working' }), 1000)
+    const next = reduceEntry(working, ev({ state: 'working', child: true }), 15 * 60_000)
+    expect(next).toMatchObject({ state: 'working', updatedAt: 15 * 60_000 })
+  })
+
+  it("clears a needs-you once the child moves on (an approval answered in the child's own prompt)", () => {
+    for (const state of ['blocked', 'waiting'] as const) {
+      const asked = reduceEntry(undefined, ev({ state, child: true }), 1000)
+      expect(reduceEntry(asked, ev({ state: 'working', child: true }), 2000).state).toBe('working')
+    }
+  })
+
+  it('a genuine new turn still opens, whatever the child did', () => {
+    const done = reduceEntry(undefined, ev({ state: 'done' }), 1000)
+    const held = reduceEntry(done, ev({ state: 'working', child: true }), 60_000)
+    expect(reduceEntry(held, ev({ state: 'working', newTurn: true }), 61_000).state).toBe('working')
+  })
+})
+
 describe('idle_prompt rescue (Esc that ran no Stop hook)', () => {
   it('moves a stuck working node off working', () => {
     const prev = reduceEntry(undefined, ev({ state: 'working' }), 1000)

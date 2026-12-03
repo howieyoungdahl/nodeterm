@@ -47,3 +47,15 @@ describe('Canvas agent-status listener — ignored rescue events', () => {
     expect(m![1]).toContain('!stuckRescueSkip')
   })
 })
+
+// W-1675: a subagent's `working` (flagged `child`) must not reopen a finished node on the canvas
+// either, and the node it skipped must still read as holding live work for Eco / bulk restart.
+describe('Canvas agent-status listener — subagent events', () => {
+  it('a child working on a node that is not working/blocked/waiting moves no badge and stamps the node', () => {
+    const branch = stateBranch()
+    const gate = branch.slice(branch.indexOf('e.child === true'), branch.indexOf('cs.setState('))
+    expect(gate, 'the child gate must sit before the store write').toContain("e.state === 'working'")
+    for (const s of ['working', 'blocked', 'waiting']) expect(gate).toContain(`prevState !== '${s}'`)
+    expect(gate).toMatch(/cs\.markBackgroundTask\(e\.nodeId\)\s*break/)
+  })
+})

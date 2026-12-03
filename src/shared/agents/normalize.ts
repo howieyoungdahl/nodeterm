@@ -18,6 +18,12 @@ export interface NormalizedAgentEvent {
   // move a node that is still `working` (see reduceEntry / the Canvas listener), because a
   // pending approval/question is also "idle at the prompt" and must not be cleared by it.
   idle?: boolean
+  // state only: a Claude SUBAGENT raised this event (its hooks carry `agent_id`), not the node's
+  // own turn. A child `working` may only keep a node `working` or clear a needs-you; it never
+  // reopens a finished turn (see reduceEntry / the Canvas listener). A background child keeps
+  // calling tools after the parent's Stop, and reopening there showed WORKING on a node that had
+  // ended its turn, often on a question to the user (W-1675).
+  child?: boolean
   // waiting only (Codex `request_user_input`): the turn ENDS (Stop fires) with this question
   // still unanswered — the answer arrives as a fresh UserPromptSubmit, not a tool result — so
   // reduceEntry must hold `waiting` through that turn-end `done` instead of letting it flip
@@ -184,18 +190,18 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
       ...base,
       kind: 'state',
       state: 'working',
-      ...(p.nodeterm_pending_id ? { pendingId: p.nodeterm_pending_id } : {})
+      ...(p.nodeterm_pending_id ? { pendingId: p.nodeterm_pending_id } : {}),
+      ...(p.agent_id ? { child: true } : {})
     }
   }
   const ev = p.hook_event_name
   const tool = p.tool_name ?? ''
-  // A subagent's own events do not move the PARENT's turn state (same rule as normalizeCodex). A
-  // background Agent keeps calling tools after the parent's turn ended with Stop; mapping those
-  // to 'working' flipped a finished card — often one that had just asked the user a question —
-  // back to WORKING for as long as the child ran, with no parent event to clear it (W-1675).
-  // Fan-out (a child's own Agent calls), background-task and recurring stamps and a child's
-  // permission request (blocked) still pass: those are about the process or need the user.
+  // A subagent's own events reach these hooks with the parent session_id plus `agent_id`. Their
+  // state events are flagged `child` (see NormalizedAgentEvent.child) rather than dropped: a child
+  // tool call still keeps a working node fresh, clears a needs-you the child raised and answered,
+  // and tells Eco/restart that the CLI holds live work, but it can no longer reopen a finished turn.
   const child = typeof p.agent_id === 'string' && p.agent_id !== ''
+  const flag = child ? { child: true } : {}
 
   if (ev === 'PreToolUse' || ev === 'PostToolUse') {
     if (SUBAGENT_TOOLS.has(tool)) {
@@ -209,7 +215,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
         }
       }
       // Async launch acknowledgment — the subagent just started, it didn't finish.
-      if (isAsyncSubagentLaunch(p.tool_response)) return child ? null : { ...base, kind: 'state', state: 'working' }
+      if (isAsyncSubagentLaunch(p.tool_response)) return { ...base, kind: 'state', state: 'working', ...flag }
       return {
         ...base,
         kind: 'subagent-end',
@@ -253,9 +259,8 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
     if (ev === 'PreToolUse' && tool === 'Bash' && p.tool_input?.run_in_background === true) {
       return { ...base, kind: 'background-task' }
     }
-    // Any other tool use is just "working" — for the parent's own turn only.
-    if (child) return null
-    return { ...base, kind: 'state', state: 'working' }
+    // Any other tool use is just "working".
+    return { ...base, kind: 'state', state: 'working', ...flag }
   }
 
   if (ev === 'UserPromptSubmit') {
