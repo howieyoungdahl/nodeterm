@@ -323,9 +323,11 @@ function toRow(
         : undefined,
     cwd: n.cwd,
     sshHost: n.ssh?.host,
-    sessionId: status?.sessionId,
+    // Foreground Antigravity owns the pane (as on the node header and board card): its own
+    // usage, never the context or Claude account of the hook session it replaced (W-1650).
+    sessionId: status?.antigravity?.active ? status.antigravity.usageKey : status?.sessionId,
     accountId: n.accountId,
-    account: status?.account,
+    account: status?.antigravity?.active ? undefined : status?.account,
     usesContext: n.agentId ? hasUsage(n.agentId) : false,
     // Only populated in status mode (flattened across projects); absent in project mode.
     projectId: project?.id,

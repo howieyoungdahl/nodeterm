@@ -4541,25 +4541,34 @@ export class PtyManager {
   }
 
   /** One read of our tmux socket. The active pane of the active window is the same pane
-   * targeted by paneCommand. Foreground presence says the CLI is running, not that a turn is busy. */
+   * targeted by paneCommand. Foreground presence says the CLI is running, not that a turn is busy.
+   *
+   * REJECTS when the read itself failed (a timed-out or erroring `tmux`), and answers `[]` only
+   * when there is truly nothing: no tmux, or no tmux server on our socket. A failed read is not
+   * evidence of absence: answering `[]` for it told every reader Antigravity had left its panes,
+   * and they fell back to the hook session the pane ran before `agy` (W-1650: an `agy` card read
+   * "Opus 5.5"). Callers keep their last observation on a rejection. */
   async listAntigravityPanes(): Promise<AntigravityPane[]> {
     if (!this.tmuxPath) return []
+    const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'
+    let stdout: string
     try {
-      const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'
-      const { stdout } = await runAsync(this.tmuxPath, ['-L', TMUX_SOCKET, 'list-panes', '-a', '-F', format],
-        { timeout: PROBE_TIMEOUT_MS })
-      const panes = stdout.split('\n').flatMap(line => {
-        const [session, windowActive, paneActive, dead, command, pid] = line.trim().split('|')
-        return isSessionName(session) && windowActive === '1' && paneActive === '1' && dead === '0' && command === 'agy'
-          ? [{ nodeId: session.slice(3), pid: Number(pid) }]
-          : []
-      })
-      // The turn and model come from Antigravity's own local files; a pane they cannot be read
-      // for still reports the foreground fact it always did.
-      return await Promise.all(panes.map(p => describeAntigravityPane(p.nodeId, p.pid).catch(() => ({ nodeId: p.nodeId }))))
-    } catch {
-      return []
+      ;({ stdout } = await runAsync(this.tmuxPath, ['-L', TMUX_SOCKET, 'list-panes', '-a', '-F', format],
+        { timeout: PROBE_TIMEOUT_MS }))
+    } catch (err) {
+      const stderr = String((err as { stderr?: unknown })?.stderr ?? '')
+      if (/no server running|error connecting to/i.test(stderr)) return []
+      throw err
     }
+    const panes = stdout.split('\n').flatMap(line => {
+      const [session, windowActive, paneActive, dead, command, pid] = line.trim().split('|')
+      return isSessionName(session) && windowActive === '1' && paneActive === '1' && dead === '0' && command === 'agy'
+        ? [{ nodeId: session.slice(3), pid: Number(pid) }]
+        : []
+    })
+    // The turn and model come from Antigravity's own local files; a pane they cannot be read
+    // for still reports the foreground fact it always did.
+    return await Promise.all(panes.map(p => describeAntigravityPane(p.nodeId, p.pid).catch(() => ({ nodeId: p.nodeId }))))
   }
 
   /**
