@@ -125,6 +125,9 @@ it('keeps a closed turn working while a command it sent to the background has no
   // The task's finished message arrived, and the reply after it closed the turn.
   const done = await conversation([...steps, [101, 3, 'Task id "00000000-0000-0000-0000-000000000000/task-1" finished'], [15, 3, 'It passed.']])
   expect((await readConversation(done, true)).turn).toBe('idle')
+  // A canceled task is over too.
+  const canceled = await conversation([...steps, [101, 3, 'Task id "00000000-0000-0000-0000-000000000000/task-1" was canceled with reason: user'], [15, 3, 'Stopped it.']])
+  expect((await readConversation(canceled, true)).turn).toBe('idle')
 })
 
 it('does not keep a closed turn working on a chat it messaged: nothing bounds that wait', async () => {

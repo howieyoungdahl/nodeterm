@@ -35,9 +35,10 @@ const PLANNER_RESPONSE = 15
 const ERROR_MESSAGE = 17
 const SYSTEM_MESSAGE = 101
 const TOOL = 132
-// A background command's step names its task by the step's own index; agy wakes the CLI with this
-// system message when it is done. (agy 1.5.21.)
-const TASK_DONE = /Task id "[0-9a-fA-F-]{36}\/task-(\d+)" finished/g
+// A background command's step names its task by the step's own index; agy wakes the CLI with a
+// system message when it is done or canceled. (agy 1.5.21; on this host 2,870 "finished" and 126
+// "was canceled with reason" messages.)
+const TASK_DONE = /Task id "[0-9a-fA-F-]{36}\/task-(\d+)" (?:finished|was canceled)/g
 const ACTIVE = new Set([1, 2, 8, 11])
 const WAITING = 9
 const ENDED = new Set([6, 7, 12])
