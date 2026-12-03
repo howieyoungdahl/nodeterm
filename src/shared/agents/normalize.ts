@@ -136,6 +136,10 @@ interface ClaudePayload {
   prompt?: string
   tool_name?: string
   tool_use_id?: string
+  /** Present only when the hook fired INSIDE a subagent (measured on Claude Code 2.1.332): the
+   *  child's own tool events reach the parent's hooks with the parent session_id, tagged with the
+   *  child's agent_id/agent_type. Absent on every event of the parent's own turn. */
+  agent_id?: string
   tool_input?: {
     subagent_type?: string
     description?: string
@@ -185,6 +189,13 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
   }
   const ev = p.hook_event_name
   const tool = p.tool_name ?? ''
+  // A subagent's own events do not move the PARENT's turn state (same rule as normalizeCodex). A
+  // background Agent keeps calling tools after the parent's turn ended with Stop; mapping those
+  // to 'working' flipped a finished card — often one that had just asked the user a question —
+  // back to WORKING for as long as the child ran, with no parent event to clear it (W-1675).
+  // Fan-out (a child's own Agent calls), background-task and recurring stamps and a child's
+  // permission request (blocked) still pass: those are about the process or need the user.
+  const child = typeof p.agent_id === 'string' && p.agent_id !== ''
 
   if (ev === 'PreToolUse' || ev === 'PostToolUse') {
     if (SUBAGENT_TOOLS.has(tool)) {
@@ -198,7 +209,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
         }
       }
       // Async launch acknowledgment — the subagent just started, it didn't finish.
-      if (isAsyncSubagentLaunch(p.tool_response)) return { ...base, kind: 'state', state: 'working' }
+      if (isAsyncSubagentLaunch(p.tool_response)) return child ? null : { ...base, kind: 'state', state: 'working' }
       return {
         ...base,
         kind: 'subagent-end',
@@ -242,7 +253,8 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
     if (ev === 'PreToolUse' && tool === 'Bash' && p.tool_input?.run_in_background === true) {
       return { ...base, kind: 'background-task' }
     }
-    // Any other tool use is just "working".
+    // Any other tool use is just "working" — for the parent's own turn only.
+    if (child) return null
     return { ...base, kind: 'state', state: 'working' }
   }
 
@@ -267,6 +279,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
   // The turn died on an API/model error — Claude Code skips the normal Stop hook here,
   // so without this the node would sit on "working" forever.
   if (ev === 'StopFailure') {
+    if (child) return null
     return { ...base, kind: 'state', state: 'done', lastMessage: p.last_assistant_message }
   }
   // The dedicated permission hook (more direct than Notification's permission_prompt).

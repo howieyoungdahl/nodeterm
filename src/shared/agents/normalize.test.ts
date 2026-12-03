@@ -200,6 +200,51 @@ describe('normalizeClaude — async subagents', () => {
   })
 })
 
+// Measured on Claude Code 2.1.332 (W-1675): a subagent's own tool events reach the parent's
+// hooks with the PARENT session_id plus the child's agent_id/agent_type. The reported case: the
+// parent's turn ended with a question (Stop → done) while a background Agent kept calling tools,
+// and every child tool event flipped the card back to WORKING until the child finished.
+describe('normalizeClaude — a background subagent after the parent turn ended', () => {
+  const child = { session_id: 's1', agent_id: 'a535a086346d78184', agent_type: 'general-purpose' }
+
+  it("the child's own tool events do not drive the parent state", () => {
+    for (const hook_event_name of ['PreToolUse', 'PostToolUse']) {
+      const e = normalizeClaude(
+        env({ ...child, hook_event_name, tool_name: 'Bash', tool_use_id: 't9', tool_input: { command: 'echo hi' } })
+      )
+      expect(e).toBeNull()
+    }
+    const ack = normalizeClaude(
+      env({
+        ...child,
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Agent',
+        tool_use_id: 't10',
+        tool_response: { isAsync: true, status: 'async_launched' }
+      })
+    )
+    expect(ack).toBeNull()
+  })
+
+  it('the same tool events from the parent turn stay working', () => {
+    const e = normalizeClaude(env({ session_id: 's1', hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' }))
+    expect(e).toMatchObject({ kind: 'state', state: 'working' })
+  })
+
+  it("a child's fan-out, background shell and permission request still pass", () => {
+    expect(
+      normalizeClaude(env({ ...child, hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_use_id: 't11', tool_input: { description: 'nested' } }))
+    ).toMatchObject({ kind: 'subagent-start', toolUseId: 't11' })
+    expect(
+      normalizeClaude(env({ ...child, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { run_in_background: true } }))
+    ).toMatchObject({ kind: 'background-task' })
+    expect(normalizeClaude(env({ ...child, hook_event_name: 'PermissionRequest', tool_name: 'Bash' }))).toMatchObject({
+      kind: 'state',
+      state: 'blocked'
+    })
+  })
+})
+
 describe('normalizeClaude — recurring (cron/schedule/loop)', () => {
   it('CronCreate PreToolUse → recurring cron with schedule + task', () => {
     const e = normalizeClaude(
