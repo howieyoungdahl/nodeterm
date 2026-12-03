@@ -2799,8 +2799,10 @@ export class HeadlessNodeFactory {
     return Promise.resolve()
   }
 
-  onAgentEvent(event: Pick<NormalizedAgentEvent, 'nodeId' | 'state'>): void {
+  onAgentEvent(event: Pick<NormalizedAgentEvent, 'nodeId' | 'state' | 'child'>): void {
     if (this.stopped || !event?.nodeId) return
+    // A subagent's event says nothing about the node's own turn starting or ending.
+    if (event.child !== undefined) return
     if (event.state === 'working') {
       if (this.launchingAgents.has(event.nodeId)) this.workingSeenDuringLaunch.add(event.nodeId)
       this.awaitingFirstWorking.delete(event.nodeId)

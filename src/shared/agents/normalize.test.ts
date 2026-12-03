@@ -208,12 +208,12 @@ describe('normalizeClaude — async subagents', () => {
 describe("normalizeClaude — a subagent's own events", () => {
   const child = { session_id: 's1', agent_id: 'a535a086346d78184', agent_type: 'general-purpose' }
 
-  it("flags the child's tool events, so they cannot reopen a finished turn", () => {
+  it("tags the child's tool events with its agent_id, so they cannot reopen a finished turn", () => {
     for (const hook_event_name of ['PreToolUse', 'PostToolUse']) {
       const e = normalizeClaude(
         env({ ...child, hook_event_name, tool_name: 'Bash', tool_use_id: 't9', tool_input: { command: 'echo hi' } })
       )
-      expect(e).toMatchObject({ kind: 'state', state: 'working', child: true })
+      expect(e).toMatchObject({ kind: 'state', state: 'working', child: 'a535a086346d78184' })
     }
     const ack = normalizeClaude(
       env({
@@ -224,9 +224,9 @@ describe("normalizeClaude — a subagent's own events", () => {
         tool_response: { isAsync: true, status: 'async_launched' }
       })
     )
-    expect(ack).toMatchObject({ kind: 'state', state: 'working', child: true })
+    expect(ack).toMatchObject({ kind: 'state', state: 'working', child: 'a535a086346d78184' })
     const answered = normalizeClaude(env({ ...child, hook_event_name: 'PermissionRequest', nodeterm_answered: 'allow' }))
-    expect(answered).toMatchObject({ kind: 'state', state: 'working', child: true })
+    expect(answered).toMatchObject({ kind: 'state', state: 'working', child: 'a535a086346d78184' })
   })
 
   it("the parent turn's own events carry no flag", () => {
@@ -244,7 +244,8 @@ describe("normalizeClaude — a subagent's own events", () => {
     ).toMatchObject({ kind: 'background-task' })
     expect(normalizeClaude(env({ ...child, hook_event_name: 'PermissionRequest', tool_name: 'Bash' }))).toMatchObject({
       kind: 'state',
-      state: 'blocked'
+      state: 'blocked',
+      child: 'a535a086346d78184' // so only this child's next step ends the ask it raised
     })
     expect(normalizeClaude(env({ ...child, hook_event_name: 'StopFailure' }))).toBeNull()
   })

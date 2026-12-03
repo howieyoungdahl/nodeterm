@@ -67,6 +67,8 @@ export interface ReceiptEvent {
   submittedPromptSha256?: string
   /** The POST presented a per-node token this instance minted for this node id. */
   verified?: boolean
+  /** A Claude subagent raised this event (NormalizedAgentEvent.child); it is no receipt. */
+  child?: string
 }
 
 export interface DeliveryRequest {
@@ -255,6 +257,7 @@ export function watchForReceipt(
   const unsub = subscribe((e) => {
     if (e.nodeId !== nodeId) return // another node's turn is not this node's receipt
     if (e.verified !== true) return // an unverifiable event is not evidence, here as everywhere
+    if (e.child !== undefined) return // a subagent's tool call is not the node taking the message
     if (expected && (e.sessionId !== expected.sessionId || e.submittedPromptSha256 !== expected.promptSha256 || e.newTurn !== true)) return
     const signal: ReceiptSignal | null =
       e.newTurn === true ? 'newTurn' : !expected && e.state === 'working' ? 'working' : null

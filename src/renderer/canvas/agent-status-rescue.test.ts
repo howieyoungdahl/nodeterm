@@ -48,14 +48,16 @@ describe('Canvas agent-status listener — ignored rescue events', () => {
   })
 })
 
-// W-1675: a subagent's `working` (flagged `child`) must not reopen a finished node on the canvas
-// either, and the node it skipped must still read as holding live work for Eco / bulk restart.
+// W-1675: a subagent's `working` (it carries `child`) must not reopen a finished node on the canvas
+// or clear the parent's own ask, and a finished node it touched must still read as holding live
+// work for Eco / bulk restart. Same rules as reduceEntry (pinned behaviourally in
+// agent-status-mirror.test.ts); here only that the listener applies them before its store write.
 describe('Canvas agent-status listener — subagent events', () => {
-  it('a child working on a node that is not working/blocked/waiting moves no badge and stamps the node', () => {
+  it('a child working is decided before the store write: own ask only, else a background-task stamp', () => {
     const branch = stateBranch()
-    const gate = branch.slice(branch.indexOf('e.child === true'), branch.indexOf('cs.setState('))
-    expect(gate, 'the child gate must sit before the store write').toContain("e.state === 'working'")
-    for (const s of ['working', 'blocked', 'waiting']) expect(gate).toContain(`prevState !== '${s}'`)
-    expect(gate).toMatch(/cs\.markBackgroundTask\(e\.nodeId\)\s*break/)
+    const gate = branch.slice(branch.indexOf('e.child !== undefined && e.state === \'working\''), branch.indexOf('if (e.state && !stuckRescueSkip) {'))
+    expect(gate, 'the child gate must sit before the store write').toContain("prevState !== 'working'")
+    expect(gate).toContain('ownAsk?.agent === e.child')
+    expect(gate).toMatch(/cs\.markBackgroundTask\(e\.nodeId\)[\s\S]*break/)
   })
 })

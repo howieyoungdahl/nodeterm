@@ -138,6 +138,19 @@ describe('deliverAgentMessage — sequencing', () => {
     await expect(result).resolves.toBe('newTurn')
   })
 
+  it("a subagent's tool call is not the target taking the message", async () => {
+    const listeners = new Set<(event: ReceiptEvent) => void>()
+    const subscribe: DeliveryDeps['subscribeEvents'] = (cb) => { listeners.add(cb); return () => listeners.delete(cb) }
+    const watch = watchForReceipt('n-dst', subscribe)
+    let complete = false
+    const result = watch.wait(1000).then((signal) => { complete = true; return signal })
+    listeners.forEach((cb) => cb({ nodeId: 'n-dst', verified: true, state: 'working', child: 'agent-a' }))
+    await Promise.resolve()
+    expect(complete).toBe(false)
+    listeners.forEach((cb) => cb({ nodeId: 'n-dst', verified: true, state: 'working' }))
+    await expect(result).resolves.toBe('working')
+  })
+
   it('delivers to a proven live detached session', async () => {
     const presence = vi.fn(async () => 'alive' as const)
     const r = recorder({ sessionPresence: presence })

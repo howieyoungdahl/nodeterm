@@ -266,7 +266,7 @@ export function createDeliveryQueue(
  * designed direction) but can never confirm a delivery (fail-closed, the receipt's).
  */
 export function onMessagingAgentEvent(
-  e: Pick<NormalizedAgentEvent, 'nodeId' | 'state' | 'newTurn' | 'verified' | 'sessionId' | 'submittedPromptSha256'>,
+  e: Pick<NormalizedAgentEvent, 'nodeId' | 'state' | 'newTurn' | 'verified' | 'sessionId' | 'submittedPromptSha256' | 'child'>,
   queue: DeliveryQueue | null = deliveryQueue
 ): void {
   if (!e?.nodeId) return
@@ -277,7 +277,8 @@ export function onMessagingAgentEvent(
     state: e.state,
     verified: e.verified,
     sessionId: e.sessionId,
-    submittedPromptSha256: e.submittedPromptSha256
+    submittedPromptSha256: e.submittedPromptSha256,
+    ...(e.child !== undefined ? { child: e.child } : {})
   }
   for (const cb of [...receiptSubs]) cb(ev)
   // Deliver-on-idle flush trigger: the target finished a turn, so it is idle NOW. `onTargetIdle`

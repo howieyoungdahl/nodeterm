@@ -1756,35 +1756,76 @@ describe('stale-working sweep (shared/agents/stale)', () => {
 })
 
 
-// W-1675: a background subagent keeps calling tools after the parent's Stop. Its events arrive
-// flagged `child` (normalizeClaude) and must not reopen the finished turn — the reported case was
-// a card that had asked the user a question reading WORKING until the child finished.
+// W-1675: a background subagent keeps calling tools after the parent's Stop. Its events carry
+// `child` (its agent_id, normalizeClaude) and must not reopen the finished turn — the reported case
+// was a card that had asked the user a question reading WORKING until the child finished.
 describe('a subagent event (child) on the parent node', () => {
+  const A = 'agent-a'
   it('never reopens a finished turn, and leaves its clock alone', () => {
     const done = reduceEntry(reduceEntry(undefined, ev({ state: 'working' }), 1000), ev({ state: 'done' }), 2000)
-    const next = reduceEntry(done, ev({ state: 'working', child: true }), 60_000)
+    const next = reduceEntry(done, ev({ state: 'working', child: A }), 60_000)
     expect(next.state).toBe('done')
     expect(next.updatedAt).toBe(2000)
-    expect(reduceEntry(undefined, ev({ state: 'working', child: true }), 1000).state).toBeUndefined()
+    expect(reduceEntry(undefined, ev({ state: 'working', child: A }), 1000).state).toBeUndefined()
   })
 
   it('keeps a running turn fresh, so a long foreground subagent is not swept as stale', () => {
     const working = reduceEntry(undefined, ev({ state: 'working' }), 1000)
-    const next = reduceEntry(working, ev({ state: 'working', child: true }), 15 * 60_000)
+    const next = reduceEntry(working, ev({ state: 'working', child: A }), 15 * 60_000)
     expect(next).toMatchObject({ state: 'working', updatedAt: 15 * 60_000 })
   })
 
-  it("clears a needs-you once the child moves on (an approval answered in the child's own prompt)", () => {
+  it("never clears the parent's own question or approval", () => {
     for (const state of ['blocked', 'waiting'] as const) {
-      const asked = reduceEntry(undefined, ev({ state, child: true }), 1000)
-      expect(reduceEntry(asked, ev({ state: 'working', child: true }), 2000).state).toBe('working')
+      const asked = reduceEntry(undefined, ev({ state }), 1000)
+      const next = reduceEntry(asked, ev({ state: 'working', child: A }), 2000)
+      expect(next).toMatchObject({ state, updatedAt: 1000 })
     }
+  })
+
+  it('ends an ask the same child raised, back to what that ask interrupted', () => {
+    const done = reduceEntry(undefined, ev({ state: 'done' }), 1000)
+    const asked = reduceEntry(done, ev({ state: 'blocked', child: A }), 2000)
+    expect(asked.state).toBe('blocked')
+    expect(reduceEntry(asked, ev({ state: 'working', child: 'agent-b' }), 3000).state).toBe('blocked')
+    expect(reduceEntry(asked, ev({ state: 'working', child: A }), 3000).state).toBe('done')
+
+    const working = reduceEntry(undefined, ev({ state: 'working' }), 1000)
+    const mid = reduceEntry(working, ev({ state: 'blocked', child: A }), 2000)
+    expect(reduceEntry(mid, ev({ state: 'working', child: A }), 3000).state).toBe('working')
+
+    // Raised while the parent's own ask was up: answering the child leaves the parent's ask standing.
+    const parentAsk = reduceEntry(undefined, ev({ state: 'waiting' }), 1000)
+    const stacked = reduceEntry(parentAsk, ev({ state: 'blocked', child: A }), 2000)
+    const back = reduceEntry(stacked, ev({ state: 'working', child: A }), 3000)
+    expect(back.state).toBe('waiting')
+    expect(back.childAsk).toBeUndefined()
+    const sameKind = reduceEntry(reduceEntry(undefined, ev({ state: 'blocked' }), 1000), ev({ state: 'blocked', child: A }), 2000)
+    expect(reduceEntry(sameKind, ev({ state: 'working', child: A }), 3000)).toMatchObject({ state: 'blocked', updatedAt: 2000 })
+  })
+
+  it("the node's own turn drops the child's claim on the ask", () => {
+    const asked = reduceEntry(reduceEntry(undefined, ev({ state: 'done' }), 1000), ev({ state: 'blocked', child: A }), 2000)
+    const own = reduceEntry(asked, ev({ state: 'blocked' }), 2500)
+    expect(own.childAsk).toBeUndefined()
+    expect(reduceEntry(own, ev({ state: 'working', child: A }), 3000).state).toBe('blocked')
   })
 
   it('a genuine new turn still opens, whatever the child did', () => {
     const done = reduceEntry(undefined, ev({ state: 'done' }), 1000)
-    const held = reduceEntry(done, ev({ state: 'working', child: true }), 60_000)
+    const held = reduceEntry(done, ev({ state: 'working', child: A }), 60_000)
     expect(reduceEntry(held, ev({ state: 'working', newTurn: true }), 61_000).state).toBe('working')
+  })
+
+  it("a child's tool calls under the parent's open ask add no inbox card", () => {
+    _resetForTest()
+    recordAgentEvent({ nodeId: 'q1', agentId: 'claude', kind: 'state', state: 'blocked', lastMessage: 'Ship it?' } as never)
+    const before = _inboxSnapshot().events.length
+    for (let i = 0; i < 3; i++)
+      recordAgentEvent({ nodeId: 'q1', agentId: 'claude', kind: 'state', state: 'working', child: A } as never)
+    expect(_snapshot().q1.state).toBe('blocked')
+    expect(_inboxSnapshot().events).toHaveLength(before)
+    expect(_inboxSnapshot().events.filter((e) => e.nodeId === 'q1' && e.kind === 'approval').every((e) => !e.resolved)).toBe(true)
   })
 })
 
