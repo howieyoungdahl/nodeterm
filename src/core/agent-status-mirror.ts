@@ -9,6 +9,7 @@ import { IPC } from '@shared/ipc'
 import type {
   AgentStatusSnapshot,
   AgentStatusSnapshotEntry,
+  AntigravityPane,
   ObservedClaudeAccount
 } from '@shared/types'
 import { WORKING_STALE_MS, isStaleWorking } from '@shared/agents/stale'
@@ -155,7 +156,31 @@ export interface MirrorEntry extends CodexStatusMetadata {
    * describe a state it did not arrive with.
    */
   idleInferred?: true
+  /**
+   * Foreground Antigravity in this node's pane, as the host's tmux probe last saw it
+   * (`recordAntigravityPanes`). Antigravity posts no hooks, so `agentId`/`sessionId` still name
+   * whatever hook agent ran here before `agy` (often an ended Claude session). Those stay the
+   * hook truth for every server decision (canvas-control authority, messaging, the session-name
+   * sweep); only what the mirror PUBLISHES (the file the phone reads, the renderer's reload seed)
+   * names Antigravity while this is set. Never persisted: the next probe re-observes it.
+   */
+  antigravity?: AntigravityObservation
 }
+
+/** What the host's probe proved about one foreground `agy` pane (see `MirrorEntry.antigravity`). */
+export interface AntigravityObservation {
+  conversationId?: string
+  model?: string
+  usedTokens?: number
+  windowTokens?: number
+  observedAt: number
+}
+
+/** The agent id the mirror publishes for a pane whose foreground CLI is Antigravity (`agy`). */
+export const ANTIGRAVITY_AGENT_ID = 'antigravity'
+/** How often each shell re-reads foreground Antigravity for the mirror (the canvas polls at the
+ *  same rate). */
+export const ANTIGRAVITY_SWEEP_MS = 10_000
 
 /** This host's Server-Edition install metadata (spec: server-update). Written by the installer
  *  (`scripts/install-server.sh` → `<dataDir>/install-meta.json`) and surfaced to the phone so it
@@ -213,6 +238,10 @@ export interface MirrorFile {
       account?: ObservedClaudeAccount
       /** The agent's own session name (see MirrorEntry.name). Absent until resolved. */
       name?: string
+      /** Present only while foreground Antigravity replaced the published identity: the hook
+       *  agent/session the entry still holds underneath, which a restart restores. */
+      hookAgentId?: AgentId
+      hookSessionId?: string
       updatedAt: number
     }
   >
@@ -609,8 +638,12 @@ export function buildFile(
     if (now - e.updatedAt > expireMs) continue
     // Undefined fields drop out of JSON.stringify — an idle node keeps agentId/sessionId
     // without a `state` key.
+    // Foreground Antigravity owns the pane: the reader is told the agent that is running, not the
+    // ended hook session underneath it, whose model, account and session name all belong to that
+    // other CLI (W-1650: an `agy` card read "Opus 5.5" off the Claude session it replaced).
+    const ag = e.antigravity
     out.nodes[id] = {
-      ...(e.agentId === 'codex' ? {
+      ...(e.agentId === 'codex' && !ag ? {
         codexHome: e.codexHome, codexAccountId: e.codexAccountId,
         lastActivityAt: e.lastActivityAt, stateSource: e.stateSource,
         context: e.context, stateVerified: e.stateVerified,
@@ -620,12 +653,14 @@ export function buildFile(
       ...(e.idleSince !== undefined ? { idleSince: e.idleSince } : {}),
       ...(e.endedAt !== undefined && !e.state ? { endedAt: e.endedAt } : {}),
       ...(e.ownerSessionId ? { ownerSessionId: e.ownerSessionId } : {}),
-      agentId: e.agentId,
-      sessionId: e.sessionId,
-      // Spread-when-present, like `name`/`hibernated`: a node that never posted a claude payload
-      // keeps the byte-for-byte file shape it had before this field existed.
-      ...(e.account ? { account: e.account } : {}),
-      ...(e.name ? { name: e.name } : {}),
+      ...(ag ? publishedAntigravity(e, ag) : {
+        agentId: e.agentId,
+        sessionId: e.sessionId,
+        // Spread-when-present, like `name`/`hibernated`: a node that never posted a claude payload
+        // keeps the byte-for-byte file shape it had before this field existed.
+        ...(e.account ? { account: e.account } : {}),
+        ...(e.name ? { name: e.name } : {})
+      }),
       updatedAt: e.updatedAt
     }
   }
@@ -636,6 +671,25 @@ export function buildFile(
   // Only attach a non-empty server block (all fields absent ⇒ omit, keeping the old-file shape).
   if (server && (server.version || server.commit || server.installedAt)) out.server = server
   return out
+}
+
+/** The identity a foreground-Antigravity entry publishes in place of its hook identity. */
+function publishedAntigravity(e: MirrorEntry, ag: AntigravityObservation): {
+  agentId: AgentId
+  sessionId?: string
+  context?: CodexStatusMetadata['context']
+  hookAgentId?: AgentId
+  hookSessionId?: string
+} {
+  return {
+    agentId: ANTIGRAVITY_AGENT_ID,
+    ...(ag.conversationId ? { sessionId: `antigravity:${ag.conversationId}` } : {}),
+    ...(ag.usedTokens !== undefined && ag.windowTokens
+      ? { context: { usedTokens: ag.usedTokens, windowTokens: ag.windowTokens, model: ag.model, updatedAt: ag.observedAt } }
+      : {}),
+    ...(e.agentId ? { hookAgentId: e.agentId } : {}),
+    ...(e.sessionId ? { hookSessionId: e.sessionId } : {})
+  }
 }
 
 // ---- Inbox production (pure helpers) -------------------------------------------------------
@@ -1256,8 +1310,10 @@ function loadPersisted(file: string): void {
           ...(typeof e.idleSince === 'number' && Number.isFinite(e.idleSince) && !e.state ? { idleSince: e.idleSince } : {}),
           ...(typeof e.endedAt === 'number' && Number.isFinite(e.endedAt) && !e.state ? { endedAt: e.endedAt } : {}),
           ...(typeof e.ownerSessionId === 'string' && e.ownerSessionId ? { ownerSessionId: e.ownerSessionId } : {}),
-          agentId: e.agentId,
-          sessionId: e.sessionId,
+          // A published Antigravity identity is not this entry's hook identity: restore the one
+          // underneath (the probe re-observes Antigravity within a sweep).
+          agentId: e.hookAgentId ?? (e.agentId === ANTIGRAVITY_AGENT_ID ? undefined : e.agentId),
+          sessionId: e.hookSessionId ?? (e.agentId === ANTIGRAVITY_AGENT_ID ? undefined : e.sessionId),
           // Identity survives the restart like agentId/sessionId does — for a hand-launched
           // claude it is the only record there is. SHAPE-CHECKED rather than trusted: this file
           // can be hand-edited or written by another build, and a chip rendered off `{}` would
@@ -1688,6 +1744,72 @@ export function recordCodexContext(nodeId: string, payload: unknown, now = Date.
 }
 
 /**
+ * Fold one SUCCESSFUL read of the foreground Antigravity panes (`PtyManager.listAntigravityPanes`)
+ * into the mirror. A node listed gets `antigravity` set; a node not listed loses it. Only nodes the
+ * mirror already tracks are touched: a pane that never ran a hook agent had no stale identity to
+ * replace. Writes only when an observation changed. A failed read must not reach here (it would
+ * read as "Antigravity left every pane").
+ */
+export function recordAntigravityPanes(panes: readonly AntigravityPane[], now = Date.now()): void {
+  const byNode = new Map(panes.map((p) => [p.nodeId, p]))
+  let changed = false
+  for (const [nodeId, e] of state) {
+    const pane = byNode.get(nodeId)
+    if (!pane) {
+      if (e.antigravity) {
+        delete e.antigravity
+        changed = true
+      }
+      continue
+    }
+    const prior = e.antigravity
+    const window = pane.windowTokens && pane.windowTokens > 0 ? pane.windowTokens : undefined
+    const used = window && pane.usedTokens !== undefined && Number.isFinite(pane.usedTokens) ? pane.usedTokens : undefined
+    if (prior && prior.conversationId === pane.conversationId && prior.model === pane.model &&
+        prior.usedTokens === used && prior.windowTokens === window) {
+      prior.observedAt = now
+      continue
+    }
+    e.antigravity = {
+      ...(pane.conversationId ? { conversationId: pane.conversationId } : {}),
+      ...(pane.model ? { model: pane.model } : {}),
+      ...(used !== undefined && window ? { usedTokens: used, windowTokens: window } : {}),
+      observedAt: now
+    }
+    changed = true
+    // The per-node context % the phone shows belongs to the running agent too.
+    if (used !== undefined && window) recordContextUsage(nodeId, Math.round((used / window) * 1000) / 10)
+  }
+  if (changed) scheduleWrite()
+}
+
+/**
+ * Keep `recordAntigravityPanes` current from each shell, canvas or no canvas (the phone reads the
+ * mirror with no renderer open). A rejected read keeps the last observation. Returns a stop.
+ */
+export function startAntigravityMirrorSweep(
+  list: () => Promise<readonly AntigravityPane[]>,
+  intervalMs = ANTIGRAVITY_SWEEP_MS
+): () => void {
+  let inFlight = false
+  const tick = async (): Promise<void> => {
+    if (inFlight) return
+    inFlight = true
+    try {
+      recordAntigravityPanes(await list())
+    } catch {
+      // A failed read is not evidence of absence; the next tick asks again.
+    } finally {
+      inFlight = false
+    }
+  }
+  void tick()
+  const timer = setInterval(() => void tick(), intervalMs)
+  timer.unref?.()
+  return () => clearInterval(timer)
+}
+
+/**
  * Remove a node (call on permanent destroy — the `×`/delete path, NOT an unmount, park, offscreen
  * release or detach: those all leave the tmux session running and the node's status live). Its
  * `nodes` entries (main + inbox activity) drop, but its inbox EVENTS stay as feed history — marked
@@ -1845,8 +1967,12 @@ export function agentStatusSnapshot(now = Date.now()): AgentStatusSnapshot {
       state: e.state,
       idleSince: e.idleSince,
       ...(e.endedAt !== undefined && !e.state ? { endedAt: e.endedAt } : {}),
-      agentId: e.agentId,
-      sessionId: e.sessionId,
+      // The renderer seeds identity from this; an `agy` pane must not seed the hook session it
+      // replaced (see buildFile).
+      agentId: e.antigravity ? ANTIGRAVITY_AGENT_ID : e.agentId,
+      sessionId: e.antigravity
+        ? (e.antigravity.conversationId ? `antigravity:${e.antigravity.conversationId}` : undefined)
+        : e.sessionId,
       updatedAt: e.updatedAt,
       restored: !!e.restored
     }

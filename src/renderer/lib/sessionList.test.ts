@@ -584,3 +584,19 @@ describe('buildStatusList', () => {
     expect(allRows.find((r) => r.id === 'a1')!.projectId).toBe('p1')
   })
 })
+
+describe('a pane whose foreground is Antigravity (W-1650)', () => {
+  it('keys the row context on the Antigravity conversation and drops the replaced Claude account', () => {
+    const base: AgentNodeStatus = {
+      sessionId: 'claude-s1',
+      account: { configDir: '/home/u/.claude', accountId: null, known: true }
+    } as AgentNodeStatus
+    const agy = { ...base, antigravity: { active: true, observedAt: 1, usageKey: 'antigravity:conv-1' } }
+    const row = (st: AgentNodeStatus) =>
+      buildSessionList(projects(), null, 'p1', { a1: st }, '')
+        .flatMap(g => [...g.ungrouped, ...g.groups.flatMap(groupSessionRows)])
+        .find(r => r.id === 'a1')!
+    expect(row(agy)).toMatchObject({ sessionId: 'antigravity:conv-1', account: undefined })
+    expect(row(base)).toMatchObject({ sessionId: 'claude-s1', account: base.account })
+  })
+})

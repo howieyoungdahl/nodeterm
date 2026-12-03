@@ -39,6 +39,7 @@ import {
   workingNodes,
   agentStatusSnapshot,
   registerAgentStatusSnapshotIpc,
+  recordAntigravityPanes,
   _resetForTest,
   _snapshot,
   _inboxSnapshot,
@@ -2495,5 +2496,62 @@ describe('freshMirrorEntry (server decisions keep the 6 h horizon)', () => {
     expect(freshMirrorEntry('n-fresh-horizon', at + 60 * 60_000)?.agentId).toBe('claude')
     expect(freshMirrorEntry('n-fresh-horizon', at + 7 * 60 * 60_000)).toBeUndefined()
     expect(mirrorEntry('n-fresh-horizon')?.agentId).toBe('claude')
+  })
+})
+
+describe('foreground Antigravity replaces the published hook identity (W-1650)', () => {
+  let dir: string
+  let file: string
+  const account = { configDir: '/home/u/.claude', accountId: null, known: true }
+  const agy = { nodeId: 'n1', conversationId: 'conv-1', model: 'gemini-4-neon-xhigh', usedTokens: 79_000, windowTokens: 1_000_000 }
+
+  beforeEach(() => {
+    _resetForTest()
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-status-agy-'))
+    file = path.join(dir, 'agent-status.json')
+    initAgentStatusMirror(file)
+    // A Claude session ran in the pane and exited; then `agy` took the foreground.
+    recordAgentEvent(ev({ nodeId: 'n1', kind: 'session', sessionPhase: 'start', sessionId: 'claude-s1', account } as Partial<NormalizedAgentEvent>))
+    recordAgentEvent(ev({ nodeId: 'n1', kind: 'session', sessionPhase: 'end', sessionId: 'claude-s1' } as Partial<NormalizedAgentEvent>))
+  })
+
+  afterEach(() => {
+    _resetForTest()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  const written = (): MirrorFile => JSON.parse(fs.readFileSync(file, 'utf-8')) as MirrorFile
+
+  it('publishes Antigravity, not the ended Claude session, to the file and the seed', async () => {
+    recordAntigravityPanes([agy])
+    await flush()
+    const node = written().nodes.n1
+    expect(node.agentId).toBe('antigravity')
+    expect(node.sessionId).toBe('antigravity:conv-1')
+    expect(node.context).toMatchObject({ usedTokens: 79_000, windowTokens: 1_000_000, model: 'gemini-4-neon-xhigh' })
+    expect(node.account).toBeUndefined()
+    expect(node.hookAgentId).toBe('claude')
+    expect(node.hookSessionId).toBe('claude-s1')
+    expect(_inboxSnapshot().nodes.n1?.contextPercent).toBe(7.9)
+    expect(agentStatusSnapshot().nodes.n1).toMatchObject({ agentId: 'antigravity', sessionId: 'antigravity:conv-1' })
+    // Server decisions keep the hook truth.
+    expect(mirrorEntry('n1')).toMatchObject({ agentId: 'claude', sessionId: 'claude-s1' })
+  })
+
+  it('goes back to the hook identity when agy leaves the foreground', async () => {
+    recordAntigravityPanes([agy])
+    recordAntigravityPanes([])
+    await flush()
+    expect(written().nodes.n1).toMatchObject({ agentId: 'claude', sessionId: 'claude-s1' })
+    expect(written().nodes.n1.hookAgentId).toBeUndefined()
+  })
+
+  it('restores the hook identity, not the published one, after a restart', async () => {
+    recordAntigravityPanes([agy])
+    await flush()
+    _resetForTest()
+    initAgentStatusMirror(file)
+    expect(mirrorEntry('n1')).toMatchObject({ agentId: 'claude', sessionId: 'claude-s1' })
+    expect(mirrorEntry('n1')?.antigravity).toBeUndefined()
   })
 })

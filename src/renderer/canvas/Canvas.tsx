@@ -10821,8 +10821,11 @@ export function Canvas() {
       inFlight = true
       const observedAt = Date.now()
       try {
-        const active = await read().catch(() => [])
-        if (!disposed) {
+        // A failed read (timed-out probe, dropped socket) is not "Antigravity left": answering []
+        // for it put the hook session the pane ran before `agy` back on the card (W-1650). Keep
+        // the last observation; the next poll asks again.
+        const active = await read().catch(() => null)
+        if (!disposed && active) {
           useAgentStatus.getState().setAntigravityPanes(active, observedAt)
           // Antigravity has no transcript tailer; its probe carries the context reading instead.
           for (const pane of active) {

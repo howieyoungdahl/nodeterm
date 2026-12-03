@@ -143,6 +143,7 @@ import {
 import {
   initAgentStatusMirror,
   onMirrorFlush,
+  startAntigravityMirrorSweep,
   flush as flushAgentStatusMirror,
   recordAgentEvent,
   ackDone,
@@ -1790,6 +1791,9 @@ app.whenReady().then(async () => {
       }
     })
 
+  // Foreground Antigravity posts no hooks, so without this the mirror (the phone's only source)
+  // keeps naming the hook session that ran in the pane before `agy` (W-1650).
+  startAntigravityMirrorSweep(() => ptyManager.listAntigravityPanes())
   // Keep every agent node's session name fresh in the mirror — including nodes no canvas has
   // mounted (the phone lists them all; see core/session-name-sweep.ts).
   startSessionNameSweep({
