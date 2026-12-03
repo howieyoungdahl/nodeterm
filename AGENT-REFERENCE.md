@@ -1518,7 +1518,10 @@ else, and its context links must keep classifying across restarts).
   an **edge** to its parent agent node. These ephemeral nodes/edges live outside the React Flow
   `nodes` state (merged only at the `<ReactFlow>` prop), so they're never persisted
   (`flowToNodeStates`) nor in undo/dirty. Fan-out is cleared on the next new turn / session-end /
-  node close. (Subagents share the parent's process — no PTY.) Each card shows
+  node close. (Subagents share the parent's process — no PTY.) A subagent's own tool hooks arrive
+  with the parent `session_id` plus the child's `agent_id` (Claude 2.1.332, Codex 0.146.0); normalize
+  maps none of them to working or done (a child's permission request still blocks), so a background
+  child cannot reopen a finished turn. Each card shows
   duration/tokens/tool-uses and **expands** (click) to a **live transcript**:
   `core/subagent-tail.ts` resolves the subagent's own transcript file
   (`<…>/<sessionId>/subagents/agent-<id>.jsonl`, matched by `tool_use_id` via the sibling
