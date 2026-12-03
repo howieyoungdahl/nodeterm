@@ -55,6 +55,10 @@ export interface CodexStatusMetadata {
 export interface MirrorEntry extends CodexStatusMetadata {
   /** working/waiting/blocked/done; undefined = idle/unknown (e.g. after a session reset). */
   state?: AgentState
+  /** In memory only: the current blocked/waiting was raised by this Claude subagent, and
+   *  `returnTo` is the state its ask interrupted. Only that child's next `working` ends it
+   *  (W-1675); any state the node's own turn commits drops it. */
+  childAsk?: { agent: string; returnTo?: AgentState }
   idleSince?: number
   /**
    * When this node's agent reported its OWN session end (SessionEnd: `/exit`, a hibernate, a
@@ -469,6 +473,7 @@ export function reduceEntry(
    */
   const commitState = (state: AgentState | undefined, proof: boolean): void => {
     next.state = state
+    delete next.childAsk
     delete next.idleSince
     delete next.endedAt
     next.updatedAt = now
@@ -527,6 +532,24 @@ export function reduceEntry(
     // move a node that is still `working`. A node that is blocked/waiting is ALSO idle at the
     // prompt — clearing it there would drop a live approval — and one already done needs nothing.
     if (ev.idle && prev?.state !== 'working') return next
+    // A subagent's `working` (Claude tags its hooks `agent_id`) keeps a working node fresh. It never
+    // reopens a node whose own turn is over (a background child keeps calling tools after the
+    // parent's Stop, W-1675) and never clears the parent's own ask. It ends only an ask the SAME
+    // child raised, returning to the state that ask interrupted.
+    if (ev.child && ev.state === 'working' && prev?.state !== 'working') {
+      const ask = prev?.childAsk
+      if ((prev?.state === 'blocked' || prev?.state === 'waiting') && ask?.agent === ev.child) {
+        const back = ask.returnTo ?? 'done'
+        // Raised over the parent's own ask, which is still up: that ask stands, unannounced again.
+        if (back === prev.state) {
+          delete next.childAsk
+          return next
+        }
+        commitState(back, ev.verified === true)
+        next.awaitingInput = undefined
+      }
+      return next
+    }
     // An unanswered Codex `request_user_input`: the ask arrives as waiting+awaitingInput and the
     // turn's OWN Stop follows as `done` before the user answers (the ask ends the turn; the answer
     // opens a new one). That done must not flip the node green over a live question — hold
@@ -558,6 +581,12 @@ export function reduceEntry(
     // rather than merged — an event with no stamp is a report that this node is running a script
     // that cannot send one, which is exactly what a stale entry would hide.
     if (!heldOff) commitState(ev.state, ev.verified === true)
+    // A subagent's ask remembers what it interrupted: the parent's state, or what an earlier
+    // child ask had already remembered.
+    if (!heldOff && ev.child && (ev.state === 'blocked' || ev.state === 'waiting')) {
+      const before = prev?.state === 'blocked' || prev?.state === 'waiting' ? (prev.childAsk ? prev.childAsk.returnTo : prev.state) : prev?.state
+      next.childAsk = { agent: ev.child, ...(before ? { returnTo: before } : {}) }
+    }
   } else if (ev.kind === 'session' && ev.sessionSource !== 'compact') {
     // Session boundaries reset state; only start establishes a positive idle fact.
     // The proof goes with the state it was about, and `false` is passed EXPLICITLY rather than
@@ -1419,6 +1448,13 @@ export function recordAgentEvent(ev: NormalizedAgentEvent): NormalizedAgentEvent
   const prevState = prev?.state
   const next = reduceEntry(prev, ev, now)
   state.set(nodeId, next)
+  // A subagent's `working` that reduceEntry turned away (it moved no state) is no ask, no turn end
+  // and no start: without this, a node blocked on the parent's own ask would re-announce that ask
+  // on every child tool call, under a generic title.
+  if (ev.kind === 'state' && ev.child !== undefined && ev.state === 'working' && next.state === prevState && prevState !== 'working') {
+    scheduleWrite()
+    return ev
+  }
   // reduceEntry held an unanswered `request_user_input` through its turn-end `done` — rewrite
   // the broadcast to what the reducer decided, so every consumer (canvas store, notch, phone)
   // agrees the node is still waiting rather than each re-deriving it from the raw done.

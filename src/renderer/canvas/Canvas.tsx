@@ -326,7 +326,7 @@ import { useTeamAccessEvents } from '../state/teamAccess'
 import { useAgentNodes } from '../state/agentNodes'
 import { SubagentNode } from '../nodes/SubagentNode'
 import { LoopNode } from '../nodes/LoopNode'
-import type { NormalizedAgentEvent } from '@shared/agents/normalize'
+import type { AgentState, NormalizedAgentEvent } from '@shared/agents/normalize'
 import {
   computeWorktreePath,
   resolveWorktreePath,
@@ -10644,6 +10644,10 @@ export function Canvas() {
       const t = (s ?? '').replace(/\s+/g, ' ').trim()
       return t.length <= max ? t : `${t.slice(0, max - 1)}…`
     }
+    // Which needs-you a Claude SUBAGENT raised, per node, and the state its ask interrupted — the
+    // same fact the mirror keeps as `childAsk` (reduceEntry). Only that child's next `working` ends
+    // the ask; a state the node's own turn sets drops it. In memory only, like the mirror's.
+    const childAsks = new Map<string, { agent: string; returnTo?: AgentState }>()
     const unsubscribe = api.onAgentStatus((e: NormalizedAgentEvent) => {
       const cs = useAgentStatus.getState()
       if (e.sessionId) cs.setSessionId(e.nodeId, e.sessionId)
@@ -10695,6 +10699,33 @@ export function Canvas() {
           // working node: blocked/waiting is also "idle at the prompt", and clearing it there
           // would drop a live approval off the badge. Same rule as the mirror's reduceEntry.
           const stuckRescueSkip = e.idle === true && cs.byId[e.nodeId]?.state !== 'working'
+          // A subagent's `working` keeps a working node fresh, never reopens a node whose own turn
+          // is over and never clears the parent's own ask (same rules as the mirror's reduceEntry).
+          // It ends only an ask the same child raised, returning to what that ask interrupted, with
+          // no completion alert (no turn ended). On a finished node it still proves the CLI holds
+          // live work, which Eco and the bulk restart must not `/exit`: the parent's fan-out card may
+          // already be gone (a new prompt clears it) while the child runs on, so it is stamped the
+          // way a background shell task is.
+          const prevState = cs.byId[e.nodeId]?.state
+          const ownAsk = childAsks.get(e.nodeId)
+          if (e.child !== undefined && e.state === 'working' && prevState !== 'working') {
+            const asking = prevState === 'blocked' || prevState === 'waiting'
+            if (asking && ownAsk?.agent === e.child) {
+              childAsks.delete(e.nodeId)
+              const back = ownAsk.returnTo ?? 'done'
+              if (back !== prevState) cs.setState(e.nodeId, back, e.agentId, false, undefined, e.verified)
+            } else if (!asking && cs.byId[e.nodeId]?.backgroundTaskAt === undefined) {
+              cs.markBackgroundTask(e.nodeId)
+            }
+            break
+          }
+          if (e.state && !stuckRescueSkip) {
+            if (e.child !== undefined && (e.state === 'blocked' || e.state === 'waiting')) {
+              const asking = prevState === 'blocked' || prevState === 'waiting'
+              const before = asking ? (ownAsk ? ownAsk.returnTo : prevState) : prevState
+              childAsks.set(e.nodeId, { agent: e.child, ...(before ? { returnTo: before } : {}) })
+            } else childAsks.delete(e.nodeId)
+          }
           // `pendingId` (deterministic approvals) rides a `blocked` event; the store keeps it only
           // while blocked so the header's Approve/Deny buttons appear + vanish with the state.
           // `e.verified` is the identity evidence for this very transition (hook-server labels it);

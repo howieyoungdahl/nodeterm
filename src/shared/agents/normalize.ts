@@ -18,6 +18,13 @@ export interface NormalizedAgentEvent {
   // move a node that is still `working` (see reduceEntry / the Canvas listener), because a
   // pending approval/question is also "idle at the prompt" and must not be cleared by it.
   idle?: boolean
+  // state only: the `agent_id` of the Claude SUBAGENT that raised this event, absent for the node's
+  // own turn. A child `working` may keep a working node fresh, or end an ask THAT child raised
+  // (returning to the state the ask interrupted); it never reopens a finished turn and never
+  // clears the parent's own ask (see reduceEntry / the Canvas listener). A background child keeps
+  // calling tools after the parent's Stop, and reopening there showed WORKING on a node that had
+  // ended its turn, often on a question to the user (W-1675).
+  child?: string
   // waiting only (Codex `request_user_input`): the turn ENDS (Stop fires) with this question
   // still unanswered — the answer arrives as a fresh UserPromptSubmit, not a tool result — so
   // reduceEntry must hold `waiting` through that turn-end `done` instead of letting it flip
@@ -136,6 +143,10 @@ interface ClaudePayload {
   prompt?: string
   tool_name?: string
   tool_use_id?: string
+  /** Present only when the hook fired INSIDE a subagent (measured on Claude Code 2.1.332): the
+   *  child's own tool events reach the parent's hooks with the parent session_id, tagged with the
+   *  child's agent_id/agent_type. Absent on every event of the parent's own turn. */
+  agent_id?: string
   tool_input?: {
     subagent_type?: string
     description?: string
@@ -180,11 +191,18 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
       ...base,
       kind: 'state',
       state: 'working',
-      ...(p.nodeterm_pending_id ? { pendingId: p.nodeterm_pending_id } : {})
+      ...(p.nodeterm_pending_id ? { pendingId: p.nodeterm_pending_id } : {}),
+      ...(p.agent_id ? { child: p.agent_id } : {})
     }
   }
   const ev = p.hook_event_name
   const tool = p.tool_name ?? ''
+  // A subagent's own events reach these hooks with the parent session_id plus `agent_id`. Their
+  // state events carry `child` (see NormalizedAgentEvent.child) rather than being dropped: a child
+  // tool call still keeps a working node fresh, ends an ask that child raised, and tells
+  // Eco/restart that the CLI holds live work, but it can no longer reopen a finished turn.
+  const child = typeof p.agent_id === 'string' && p.agent_id !== ''
+  const flag = child ? { child: p.agent_id } : {}
 
   if (ev === 'PreToolUse' || ev === 'PostToolUse') {
     if (SUBAGENT_TOOLS.has(tool)) {
@@ -198,7 +216,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
         }
       }
       // Async launch acknowledgment — the subagent just started, it didn't finish.
-      if (isAsyncSubagentLaunch(p.tool_response)) return { ...base, kind: 'state', state: 'working' }
+      if (isAsyncSubagentLaunch(p.tool_response)) return { ...base, kind: 'state', state: 'working', ...flag }
       return {
         ...base,
         kind: 'subagent-end',
@@ -243,7 +261,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
       return { ...base, kind: 'background-task' }
     }
     // Any other tool use is just "working".
-    return { ...base, kind: 'state', state: 'working' }
+    return { ...base, kind: 'state', state: 'working', ...flag }
   }
 
   if (ev === 'UserPromptSubmit') {
@@ -267,6 +285,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
   // The turn died on an API/model error — Claude Code skips the normal Stop hook here,
   // so without this the node would sit on "working" forever.
   if (ev === 'StopFailure') {
+    if (child) return null
     return { ...base, kind: 'state', state: 'done', lastMessage: p.last_assistant_message }
   }
   // The dedicated permission hook (more direct than Notification's permission_prompt).
@@ -276,6 +295,7 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
       kind: 'state',
       state: 'blocked',
       lastMessage: p.last_assistant_message,
+      ...flag,
       // Deterministic-approval ticket (present only when the wait-branch of the managed hook ran).
       ...(p.nodeterm_pending_id ? { pendingId: p.nodeterm_pending_id } : {})
     }
@@ -287,10 +307,10 @@ export function normalizeClaude(env: RawHookEnvelope): NormalizedAgentEvent | nu
     // elicitation_response / agent_completed are informational — must not touch state,
     // so unknown future types default to no-op rather than a sticky badge.
     if (p.notification_type === 'permission_prompt') {
-      return { ...base, kind: 'state', state: 'blocked', lastMessage: p.last_assistant_message }
+      return { ...base, kind: 'state', state: 'blocked', lastMessage: p.last_assistant_message, ...flag }
     }
     if (p.notification_type === 'elicitation_dialog' || p.notification_type === 'agent_needs_input') {
-      return { ...base, kind: 'state', state: 'waiting', lastMessage: p.last_assistant_message }
+      return { ...base, kind: 'state', state: 'waiting', lastMessage: p.last_assistant_message, ...flag }
     }
     // `idle_prompt` = the CLI is sitting at its prompt waiting for you to type. It cannot be true
     // while a turn runs, which makes it the ONE signal that rescues a node stuck on `working` when
