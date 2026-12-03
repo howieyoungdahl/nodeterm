@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
-import { agyHasChild, antigravityModelLabel, modelFromGenMetadata, readConversation, turnFromSteps } from './antigravity-session'
+import { agyHasChild, antigravityModelLabel, modelFromGenMetadata, readConversation, replyCallsTool, turnFromSteps } from './antigravity-session'
 
 // A gen_metadata row the way agy 1.5.21 writes it: field 3 is the request config and its field 28
 // the model id. Field 1 (the chat) comes first, as in the real rows.
@@ -22,7 +22,7 @@ function genMetadata(model: string): Uint8Array {
 const dirs: string[] = []
 afterEach(async () => { await Promise.all(dirs.splice(0).map(d => rm(d, { recursive: true, force: true }))) })
 
-async function conversation(steps: Array<[number, number, string?]>, model?: string): Promise<string> {
+async function conversation(steps: Array<[number, number, (string | Uint8Array)?]>, model?: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'nt-agy-'))
   dirs.push(dir)
   const path = join(dir, 'conversation.db')
@@ -30,7 +30,8 @@ async function conversation(steps: Array<[number, number, string?]>, model?: str
   db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, step_payload blob)')
   db.exec('CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0)')
   steps.forEach(([type, status, payload], idx) => db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)')
-    .run(idx, type, status, payload === undefined ? null : Uint8Array.from([0x0a, 0x00, ...new TextEncoder().encode(payload)])))
+    .run(idx, type, status, payload === undefined ? null : payload instanceof Uint8Array ? payload
+      : Uint8Array.from([0x0a, 0x00, ...new TextEncoder().encode(payload)])))
   if (model) db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (0, ?)').run(genMetadata(model))
   db.close()
   return path
@@ -110,3 +111,45 @@ it('reports nothing it cannot read', async () => {
   expect(modelFromGenMetadata(Uint8Array.from([0x1a, 0x05, 0x01]))).toBeNull()
   expect(antigravityModelLabel('gemini-3.5-flash')).toBe('Flash 3.5')
 })
+
+// 2026-12-03: an Antigravity card read IDLE while its agent's work ran on. The turn had closed with a reply ("Waiting for both to finish.") after sending commands
+// to the background; agy's footer said `2 task(s)`. In the two cards reported, 5 turns closed that way
+// and were woken by a "Task id … finished" message, not by anyone typing.
+it('keeps a closed turn working while a command it sent to the background has not finished', async () => {
+  // Step 1 sent its command to the background as task 1; the reply closed the turn.
+  const steps: Array<[number, number, string?]> = [[14, 3], [132, 3, 'run_command conversation/task-1 sent to background'], [15, 3, 'Waiting for it to finish.']]
+  const sent = await conversation(steps)
+  expect((await readConversation(sent, true)).turn).toBe('working')
+  // Nothing runs under agy: a command row it left behind proves nothing.
+  expect((await readConversation(sent, false)).turn).toBe('idle')
+  // The task's finished message arrived, and the reply after it closed the turn.
+  const done = await conversation([...steps, [101, 3, 'Task id "00000000-0000-0000-0000-000000000000/task-1" finished'], [15, 3, 'It passed.']])
+  expect((await readConversation(done, true)).turn).toBe('idle')
+})
+
+it('keeps a closed turn working while a chat it messaged has not answered', async () => {
+  const peer = '11111111-2222-3333-4444-555555555555'
+  const asked: Array<[number, number, string?]> = [[14, 3], [132, 3, `send_message {"Recipient":"${peer}"}`], [15, 3, 'Asked the worker.']]
+  expect((await readConversation(await conversation(asked))).turn).toBe('working')
+  const answered = await conversation([...asked, [101, 3, `message from sender=${peer} reads ok`], [15, 3, 'Done.']])
+  expect((await readConversation(answered)).turn).toBe('idle')
+})
+
+it('reads a reply that calls a tool as mid-turn', async () => {
+  // field 20 (the response) holding field 7 (a tool call), as agy writes a reply that is followed by its tool step
+  const call = Uint8Array.from([0x0a, 0x03, 0x72, 0x75, 0x6e])
+  const response = Uint8Array.from([0x3a, call.length, ...call])
+  const reply = Uint8Array.from([0xa2, 0x01, response.length, ...response])
+  expect(replyCallsTool(reply)).toBe(true)
+  expect(replyCallsTool(Uint8Array.from([0x0a, 0x00]))).toBe(false)
+  expect((await readConversation(await conversation([[14, 3], [15, 3, reply]]))).turn).toBe('working')
+})
+
+// F-0260: agy retries a failed model call with numbered errors, then writes the provider's own error.
+it('reads a numbered retry as working and the give-up after it as over', async () => {
+  const attempt = 'API error (attempt 2): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-xhigh'
+  expect((await readConversation(await conversation([[14, 3], [132, 3], [17, 3, attempt]]))).turn).toBe('working')
+  const gaveUp = 'UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-xhigh on the server HTTP 503 Service Unavailable'
+  expect((await readConversation(await conversation([[14, 3], [17, 3, attempt], [17, 3, gaveUp]]))).turn).toBe('idle')
+})
+

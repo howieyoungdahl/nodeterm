@@ -33,6 +33,13 @@ import { geminiWindowFor } from './model-window'
 const USER_INPUT = 14
 const PLANNER_RESPONSE = 15
 const ERROR_MESSAGE = 17
+const SYSTEM_MESSAGE = 101
+const TOOL = 132
+// A background command's step names its task by the step's own index; agy wakes the CLI with this
+// system message when it is done. A peer chat's message names its sender. (agy 1.5.21.)
+const TASK_DONE = /Task id "[0-9a-fA-F-]{36}\/task-(\d+)" finished/g
+const RECIPIENT = /"Recipient":"([0-9a-fA-F-]{36})"/g
+const SENDER = /sender=([0-9a-fA-F-]{36}) /g
 const ACTIVE = new Set([1, 2, 8, 11])
 const WAITING = 9
 const ENDED = new Set([6, 7, 12])
@@ -43,6 +50,12 @@ export interface StepRow {
   status: number
   /** An ERROR_MESSAGE step whose payload is the API's RESOURCE_EXHAUSTED usage-limit refusal. */
   quota?: boolean
+  /** An ERROR_MESSAGE step that is one numbered call of a retry run (`API error (attempt N)`): the
+   *  CLI waits out its backoff and calls again. Its give-up is a different, un-numbered error. */
+  retrying?: boolean
+  /** A PLANNER_RESPONSE whose response holds tool calls: written done before the tool's own step,
+   *  so it is no closing reply. */
+  callsTool?: boolean
 }
 
 /**
@@ -59,15 +72,27 @@ export interface StepRow {
  * prove it: a CLI that exits mid-command leaves its row RUNNING for good (two such rows on this
  * host, from 11-23 and 11-29), so the caller also requires a live process under agy.
  */
-export function turnFromSteps(steps: readonly StepRow[], earlierCommandRunning = false): AntigravityTurn | null {
+export function turnFromSteps(
+  steps: readonly StepRow[],
+  earlierCommandRunning = false,
+  waitsOnWork = false
+): AntigravityTurn | null {
   if (steps.length === 0) return null
   const last = steps[steps.length - 1]
   // The model cannot take another step until the limit resets and something wakes it, whatever a
   // background command left behind is still doing.
   if (last.type === ERROR_MESSAGE && last.quota) return 'limit'
+  if (last.type === ERROR_MESSAGE && last.retrying) return 'working'
   if (steps.some(s => s.status === WAITING)) return 'waiting'
   if (earlierCommandRunning || steps.some(s => ACTIVE.has(s.status))) return 'working'
-  if (last.type === PLANNER_RESPONSE || last.type === ERROR_MESSAGE || ENDED.has(last.status)) return 'idle'
+  if (last.type === PLANNER_RESPONSE && !ENDED.has(last.status)) {
+    // A reply that calls a tool is mid-turn. A closing reply still has work under way when a
+    // command it sent to the background has not finished or a chat it messaged has not answered:
+    // either wakes the CLI, and agy's own footer counts the task. Two cards read IDLE there on
+    // 2026-12-03 while their agents' work ran on.
+    return last.callsTool || waitsOnWork ? 'working' : 'idle'
+  }
+  if (last.type === ERROR_MESSAGE || ENDED.has(last.status)) return 'idle'
   return 'working'
 }
 
@@ -121,6 +146,47 @@ function lengthField(b: Uint8Array, field: number): Uint8Array | null {
     } else return null
   }
   return null
+}
+
+/** Whether a PLANNER_RESPONSE payload goes on to call a tool: its response (field 20) holds tool
+ *  calls (field 7). Of 6,659 replies across this host's agy logs on 2026-12-02, 6,036 were
+ *  followed by a tool step and carried calls; none of the 623 that ended a turn did. */
+export function replyCallsTool(payload: Uint8Array): boolean {
+  try {
+    const response = lengthField(payload, 20)
+    return response !== null && lengthField(response, 7) !== null
+  } catch {
+    return false
+  }
+}
+
+/** What a turn that closed with a reply still has under way: a command it sent to the background
+ *  with no finished message while agy has a process under it, or a chat it messaged since the newest
+ *  user input that has not replied since. */
+function waitsOnWork(db: InstanceType<SqliteModule['DatabaseSync']>, conversation: string, commandProcess: boolean): boolean {
+  const text = (b: unknown): string => (b instanceof Uint8Array ? new TextDecoder('latin1').decode(b) : '')
+  const newest = `COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)`
+  if (commandProcess) {
+    const started = new Set(db.prepare(
+      `SELECT idx FROM steps WHERE step_type = ${TOOL} AND instr(step_payload, CAST(? || idx AS BLOB)) > 0`
+    ).all(`${conversation}/task-`).map(r => Number(r.idx)))
+    for (const r of db.prepare(
+      `SELECT step_payload AS p FROM steps WHERE step_type = ${SYSTEM_MESSAGE} AND instr(step_payload, CAST('Task id "' AS BLOB)) > 0`
+    ).all()) for (const m of text(r.p).matchAll(TASK_DONE)) started.delete(Number(m[1]))
+    if (started.size > 0) return true
+  }
+  const sent = new Map<string, number>()
+  for (const r of db.prepare(
+    `SELECT idx, step_payload AS p FROM steps WHERE idx >= ${newest} AND step_type = ${TOOL}
+       AND instr(step_payload, CAST('send_message' AS BLOB)) > 0 ORDER BY idx`
+  ).all()) for (const m of text(r.p).matchAll(RECIPIENT)) sent.set(m[1].toLowerCase(), Number(r.idx))
+  for (const r of db.prepare(
+    `SELECT idx, step_payload AS p FROM steps WHERE idx >= ${newest} AND step_type = ${SYSTEM_MESSAGE}`
+  ).all()) for (const m of text(r.p).matchAll(SENDER)) {
+    const at = sent.get(m[1].toLowerCase())
+    if (at !== undefined && at < Number(r.idx)) sent.delete(m[1].toLowerCase())
+  }
+  return sent.size > 0
 }
 
 /** The model id of one `gen_metadata` row (field 3 → 28), when it is a plain model id. */
@@ -227,13 +293,26 @@ export async function readConversation(path: string, commandProcess = false): Pr
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined
   try {
     db = new mod.DatabaseSync(path, { readOnly: true })
-    const steps = db.prepare(
-      `SELECT step_type AS type, status,
-         step_type = ${ERROR_MESSAGE} AND instr(step_payload, CAST('RESOURCE_EXHAUSTED' AS BLOB)) > 0 AS quota
+    const rows = db.prepare(
+      `SELECT idx, step_type AS type, status,
+         step_type = ${ERROR_MESSAGE} AND instr(step_payload, CAST('RESOURCE_EXHAUSTED' AS BLOB)) > 0 AS quota,
+         step_type = ${ERROR_MESSAGE} AND instr(step_payload, CAST('API error (attempt ' AS BLOB)) > 0 AS retrying
        FROM steps
        WHERE idx >= COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
        ORDER BY idx`
-    ).all().map(r => ({ type: Number(r.type), status: Number(r.status), quota: Number(r.quota) === 1 }))
+    ).all()
+    const steps: StepRow[] = rows.map(r => ({
+      type: Number(r.type), status: Number(r.status), quota: Number(r.quota) === 1, retrying: Number(r.retrying) === 1
+    }))
+    // Only a trailing reply's payload is read: whether it calls a tool, and what it still waits on.
+    const last = steps[steps.length - 1]
+    let waits = false
+    if (last && last.type === PLANNER_RESPONSE && !ENDED.has(last.status)) {
+      const payload = (db.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(rows[rows.length - 1].idx as number) as
+        { p?: unknown } | undefined)?.p
+      last.callsTool = payload instanceof Uint8Array && replyCallsTool(payload)
+      if (!last.callsTool) waits = waitsOnWork(db, basename(path, '.db'), commandProcess)
+    }
     const earlier = db.prepare(
       `SELECT COUNT(*) AS n FROM steps
        WHERE idx < COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
@@ -245,7 +324,7 @@ export async function readConversation(path: string, commandProcess = false): Pr
     const model = data ? modelFromGenMetadata(data) : null
     const used = data ? contextFromGenMetadata(data) : null
     const window = geminiWindowFor(model)
-    const turn = turnFromSteps(steps, commandProcess && Number(earlier?.n ?? 0) > 0)
+    const turn = turnFromSteps(steps, commandProcess && Number(earlier?.n ?? 0) > 0, waits)
     return {
       ...(turn ? { turn } : {}),
       ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}),
