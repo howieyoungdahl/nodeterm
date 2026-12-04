@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { LaneStatusRow } from '@shared/external-task-board'
-import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane } from './laneBoardColumns'
+import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane, stabilizeLaneColumns } from './laneBoardColumns'
 
 it('puts every lane in one of eight fixed columns and gives no column to a card that is not a lane', () => {
   const rows: LaneStatusRow[] = [
@@ -86,6 +86,66 @@ it('autosorts every column with unread/unseen first and freshest turn_ended_at d
   const byCol = new Map(columns.map(c => [c.id, c.cards.map(card => card.id)]))
   expect(byCol.get('needs-you')).toEqual(['new-unread', 'old-unread', 'new-read', 'old-read'])
   expect(byCol.get('unseen-replies')).toEqual(['reply-new', 'reply-mid', 'reply-old'])
+
+  // Alternate sort modes: stalest first (oldest) puts oldest turn_ended_at at the top.
+  const oldest = laneBoardColumns(cards, byNode, {}, new Set(['new-unread', 'reply-mid']), { sortMode: 'oldest' })
+  const oldestByCol = new Map(oldest.columns.map(c => [c.id, c.cards.map(card => card.id)]))
+  expect(oldestByCol.get('needs-you')).toEqual(['old-unread', 'old-read', 'new-unread', 'new-read'])
+  expect(oldestByCol.get('unseen-replies')).toEqual(['reply-old', 'reply-mid', 'reply-new'])
+
+  // Live Antigravity turn timestamps participate in sorting between recorder polls.
+  const withLive = laneBoardColumns(cards, byNode, {}, new Set(['new-unread', 'reply-mid']), {
+    sortMode: 'newest',
+    liveTurnAt: { 'reply-old': Date.parse('2026-12-03T14:00:00Z') }
+  })
+  const liveByCol = new Map(withLive.columns.map(c => [c.id, c.cards.map(card => card.id)]))
+  expect(liveByCol.get('unseen-replies')).toEqual(['reply-old', 'reply-new', 'reply-mid'])
+})
+
+it('keeps clicked/read unread cards pinned in their original column and slot until Re-sort', () => {
+  const initialRows = new Map<string, LaneStatusRow>([
+    ['u1', { node: 'u1', state: 'idle', reason: 'replied to a person', unseen: true, turn_ended_at: '2026-12-03T12:00:00Z' }],
+    ['u2', { node: 'u2', state: 'done', unseen: true, turn_ended_at: '2026-12-03T11:00:00Z' }],
+    ['ask-unread', { node: 'ask-unread', state: 'waiting', needs_person: true, unseen: true, turn_ended_at: '2026-12-03T09:00:00Z' }],
+    ['ask-read', { node: 'ask-read', state: 'waiting', needs_person: true, turn_ended_at: '2026-12-03T12:00:00Z' }]
+  ])
+  const cards = ['u1', 'u2', 'ask-unread', 'ask-read'].map(id => ({ id }))
+
+  // Snapshot 1: fresh unread-first placement.
+  const fresh1 = laneBoardColumns(cards, initialRows, {}, new Set(['u1', 'u2', 'ask-unread']))
+  const snap1 = stabilizeLaneColumns(fresh1.columns, new Map(), new Set(['u1', 'u2', 'ask-unread']))
+  expect(snap1.heldReadIds.size).toBe(0)
+  expect(snap1.columns.find(c => c.id === 'unseen-replies')!.cards.map(c => c.id)).toEqual(['u1', 'u2'])
+  expect(snap1.columns.find(c => c.id === 'needs-you')!.cards.map(c => c.id)).toEqual(['ask-unread', 'ask-read'])
+
+  // User clicks u1 and ask-unread (both marked read): both stay in the EXACT same column and slot!
+  const afterReadRows = new Map<string, LaneStatusRow>([
+    ['u1', { node: 'u1', state: 'idle', reason: 'replied to a person', unseen: false, turn_ended_at: '2026-12-03T12:00:00Z' }],
+    ['u2', { node: 'u2', state: 'done', unseen: true, turn_ended_at: '2026-12-03T11:00:00Z' }],
+    ['ask-unread', { node: 'ask-unread', state: 'waiting', needs_person: true, unseen: false, turn_ended_at: '2026-12-03T09:00:00Z' }],
+    ['ask-read', { node: 'ask-read', state: 'waiting', needs_person: true, turn_ended_at: '2026-12-03T12:00:00Z' }]
+  ])
+  const fresh2 = laneBoardColumns(cards, afterReadRows, {}, new Set(['u2']))
+  const snap2 = stabilizeLaneColumns(fresh2.columns, snap1.nextPins, new Set(['u2']))
+  expect(snap2.columns.find(c => c.id === 'unseen-replies')!.cards.map(c => c.id)).toEqual(['u1', 'u2'])
+  expect(snap2.columns.find(c => c.id === 'needs-you')!.cards.map(c => c.id)).toEqual(['ask-unread', 'ask-read'])
+  expect(snap2.heldReadIds).toEqual(new Set(['u1', 'ask-unread']))
+  expect(snap2.needsResort).toBe(true)
+
+  // If u1 starts working (real state change), it moves to Working even before Re-sort.
+  const workingRows = new Map(afterReadRows)
+  workingRows.set('u1', { node: 'u1', state: 'working' })
+  const fresh3 = laneBoardColumns(cards, workingRows, {}, new Set(['u2']))
+  const snap3 = stabilizeLaneColumns(fresh3.columns, snap2.nextPins, new Set(['u2']))
+  expect(snap3.columns.find(c => c.id === 'working')!.cards.map(c => c.id)).toEqual(['u1'])
+  expect(snap3.columns.find(c => c.id === 'unseen-replies')!.cards.map(c => c.id)).toEqual(['u2'])
+
+  // Clicking Re-sort (empty prevPins) moves remaining read cards to their natural columns and re-sorts.
+  const resorted = stabilizeLaneColumns(fresh2.columns, new Map(), new Set(['u2']))
+  expect(resorted.columns.find(c => c.id === 'unseen-replies')!.cards.map(c => c.id)).toEqual(['u2'])
+  expect(resorted.columns.find(c => c.id === 'your-turn')!.cards.map(c => c.id)).toEqual(['u1'])
+  expect(resorted.columns.find(c => c.id === 'needs-you')!.cards.map(c => c.id)).toEqual(['ask-read', 'ask-unread'])
+  expect(resorted.heldReadIds.size).toBe(0)
 })
 
 it('reads the card badge as a lane only as far as the badge can know', () => {

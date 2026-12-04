@@ -359,17 +359,57 @@ it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', 
     expect(newerCard.classList.contains('kanban-card--unread')).toBe(true)
     expect(newerCard.querySelector('.kanban-card__unread')?.textContent).toBe('UNREAD')
     expect(newerCard.querySelector('.kanban-card__lane-summary')?.textContent).toBe('Newer reply')
+    expect(newerCard.querySelector('.kanban-card__lane-age')?.textContent).toContain('Ended ')
 
-    // Inline mark-seen clears the card immediately without opening the modal.
+    // Inline mark-seen clears UNREAD immediately without opening the modal, AND keeps the card in the same spot until Re-sort.
     act(() => {
       newerCard.querySelector<HTMLButtonElement>('.kanban-card__mark-seen')!.click()
     })
     expect(onModalNodeChange).not.toHaveBeenCalledWith('newer')
-    const remaining = [...host.querySelectorAll('.kanban-col[aria-label="Unseen replies"] .kanban-card')].map(
+    const heldOrder = [...host.querySelectorAll('.kanban-col[aria-label="Unseen replies"] .kanban-card')].map(
       el => el.getAttribute('data-node-id')
     )
-    expect(remaining).toEqual(['older'])
+    expect(heldOrder).toEqual(['newer', 'older'])
+    const readNewerCard = host.querySelector('[data-node-id="newer"]')!
+    expect(readNewerCard.classList.contains('kanban-card--unread')).toBe(false)
+    expect(readNewerCard.querySelector('.kanban-card__read-pill')?.textContent).toBe('READ')
+    const resortBtn = host.querySelector<HTMLButtonElement>('.kanban-lanes-resort')!
+    expect(resortBtn.textContent).toBe('Re-sort · 1')
+
+    // Keep unread restores UNREAD right in place.
+    act(() => {
+      readNewerCard.querySelector<HTMLButtonElement>('.kanban-card__keep-unread')!.click()
+    })
+    expect(host.querySelector('[data-node-id="newer"]')?.classList.contains('kanban-card--unread')).toBe(true)
+    expect(host.querySelector<HTMLButtonElement>('.kanban-lanes-resort')!.textContent).toBe('Re-sort')
+
+    // Clicking the card itself opens the modal, marks it read, and still holds its exact slot until Re-sort.
+    act(() => {
+      host.querySelector<HTMLElement>('[data-node-id="newer"]')!.click()
+    })
+    expect(onModalNodeChange).toHaveBeenCalledWith('newer')
+    expect([...host.querySelectorAll('.kanban-col[aria-label="Unseen replies"] .kanban-card')].map(
+      el => el.getAttribute('data-node-id')
+    )).toEqual(['newer', 'older'])
+    expect(host.querySelector<HTMLButtonElement>('.kanban-lanes-resort')!.textContent).toBe('Re-sort · 1')
+
+    // Clicking Re-sort releases held read cards into their underlying columns and re-sorts cleanly.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.kanban-lanes-resort')!.click()
+    })
+    expect([...host.querySelectorAll('.kanban-col[aria-label="Unseen replies"] .kanban-card')].map(
+      el => el.getAttribute('data-node-id')
+    )).toEqual(['older'])
     expect(host.querySelector('[data-node-id="newer"]')?.classList.contains('kanban-card--unread')).toBe(false)
+
+    // Lane sort dropdown supports re-sorting (e.g., Stalest first / Unread first).
+    const sortSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Lane sort"]')!
+    expect(sortSelect.value).toBe('unread')
+    act(() => {
+      sortSelect.value = 'oldest'
+      sortSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sortSelect.value).toBe('oldest')
   } finally {
     act(() => {
       useExternalBoard.setState(previousBoard)

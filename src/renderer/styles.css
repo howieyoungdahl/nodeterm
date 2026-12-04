@@ -8864,7 +8864,17 @@ button.group-node__setup:disabled {
 .kanban-lanes-as-of { color: var(--muted); font-size: 11px; }
 .kanban-lanes-as-of__warning { color: var(--warn); font-size: 11px; }
 .kanban-lanes-reading { color: var(--muted); padding: 24px 16px; }
+.kanban-card__lane-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
 .kanban-card__lane-model { color: var(--accent-text); font-size: 11px; overflow-wrap: anywhere; }
+.kanban-card__lane-age { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kanban-card__lane-age--warm { color: var(--warn); }
+.kanban-card__lane-age--stale { color: var(--warn); font-weight: 600; }
 .kanban-header--lanes select {
   min-height: 28px;
   max-width: 100%;
@@ -8875,6 +8885,36 @@ button.group-node__setup:disabled {
   color: var(--text-strong);
   font: inherit;
   font-size: 12px;
+}
+.kanban-lanes-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kanban-lanes-resort {
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-deep);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.kanban-lanes-resort:hover {
+  border-color: var(--accent);
+}
+.kanban-lanes-resort--pending {
+  border-color: var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+}
+.kanban-lanes-resort--pending:hover {
+  border-color: var(--neon-unread);
 }
 @media (max-width: 760px) {
   .kanban-header--lanes { padding: 44px 12px 8px; }
@@ -9635,6 +9675,40 @@ button.group-node__setup:disabled {
 .kanban-card__mark-seen:hover {
   border-color: var(--neon-unread);
   box-shadow: 0 0 8px var(--neon-unread-glow);
+}
+.kanban-card__read-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.06);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.3;
+  flex: 0 0 auto;
+}
+.kanban-card__keep-unread {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.kanban-card__keep-unread:hover {
+  color: var(--neon-unread-text);
+  border-color: var(--neon-unread-border);
+  background: var(--neon-unread-bg);
 }
 .kanban-col__dot--ungrouped {
   background: rgba(var(--tint-rgb), 0.25);
@@ -12758,4 +12832,66 @@ body.focus-mode .dock:hover {
 .attention-rail__mark-seen:hover {
   border-color: var(--neon-unread);
   box-shadow: 0 0 8px var(--neon-unread-glow);
+}
+
+.attention-rail__item--read {
+  border-left-color: var(--border);
+  opacity: 0.78;
+}
+
+.attention-rail__item--read:hover {
+  opacity: 1;
+}
+
+.attention-rail__read-pill {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.06);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+}
+
+.attention-rail__keep-unread {
+  flex: 0 0 auto;
+  margin: 6px 6px 0 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.attention-rail__keep-unread:hover {
+  border-color: var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+}
+
+.attention-rail__resort {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.attention-rail__resort:hover {
+  border-color: var(--neon-unread);
 }

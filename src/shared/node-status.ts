@@ -152,6 +152,8 @@ export interface NodeStatusInput {
   antigravityRunning?: boolean
   /** That Antigravity conversation's turn, from the CLI's own step log. Absent = unreadable. */
   antigravityTurn?: 'working' | 'waiting' | 'idle' | 'limit'
+  /** When that Antigravity turn's newest step last changed or finished (ms epoch). */
+  antigravityUpdatedAt?: number
   /** Last hook-fed state. `undefined` = nothing has ever reported for this node. */
   state?: AgentState
   idleSince?: number
@@ -252,24 +254,36 @@ export function truncateReason(text: string | undefined, max = STATUS_REASON_MAX
 const ATTENTION_KINDS = new Set<NodeStatusKind>(['blocked', 'waiting', 'failed'])
 
 export function deriveNodeStatus(input: NodeStatusInput): NodeStatusView {
+  const staleMs = input.staleMs ?? NODE_STATUS_STALE_MS
   if (input.antigravityRunning) {
     const turn = input.antigravityTurn
     const kind: NodeStatusKind = turn === 'limit' ? 'limited' : turn ?? 'running'
+    const ageMs =
+      typeof input.antigravityUpdatedAt === 'number' && Number.isFinite(input.antigravityUpdatedAt)
+        ? Math.max(0, input.now - input.antigravityUpdatedAt)
+        : null
+    const stale = ageMs !== null && ageMs > staleMs
+    const staleNote = stale ? ' Older than the freshness window — shown as stale, not as current.' : ''
+    const detail =
+      turn === 'idle'
+        ? `Antigravity finished its turn${ageMs !== null ? ` ${ago(ageMs)}` : ''} and is waiting for a prompt.${staleNote}`
+        : turn === 'working'
+          ? `Antigravity is working on a turn.${ageMs !== null ? ` Last step activity ${ago(ageMs)}.` : ''}${staleNote}`
+          : turn === 'waiting'
+            ? `Antigravity is waiting for your answer.${ageMs !== null ? ` Reported ${ago(ageMs)}.` : ''}${staleNote}`
+            : turn === 'limit'
+              ? `Antigravity stopped at its usage limit${ageMs !== null ? ` ${ago(ageMs)}` : ''}. It resumes only when something prompts it after the limit resets.${staleNote}`
+              : 'Antigravity is running in this terminal. Turn status is unavailable.'
     return {
       kind,
       ...NODE_STATUS_PRESENTATION[kind],
-      age: '',
-      ageMs: null,
-      stale: false,
+      age: ageMs === null ? '' : formatStatusAge(ageMs),
+      ageMs,
+      stale,
       reason: '',
-      detail: turn === 'idle' ? 'Antigravity finished its turn and is waiting for a prompt.'
-        : turn === 'working' ? 'Antigravity is working on a turn.'
-        : turn === 'waiting' ? 'Antigravity is waiting for your answer.'
-        : turn === 'limit' ? 'Antigravity stopped at its usage limit. It resumes only when something prompts it after the limit resets.'
-        : 'Antigravity is running in this terminal. Turn status is unavailable.'
+      detail
     }
   }
-  const staleMs = input.staleMs ?? NODE_STATUS_STALE_MS
   const ageMs =
     typeof input.updatedAt === 'number' ? Math.max(0, input.now - input.updatedAt) : null
   const stale = ageMs !== null && ageMs > staleMs

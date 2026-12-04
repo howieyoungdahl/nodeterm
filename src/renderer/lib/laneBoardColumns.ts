@@ -24,9 +24,31 @@ const EMPTY_UNREAD: ReadonlySet<string> = new Set()
 export const NO_REASON = 'No reason known'
 
 export type LaneColumnId = typeof LANE_COLUMNS[number]['id']
+export type LaneSortMode = 'unread' | 'newest' | 'oldest' | 'title'
 /** Where an agent's card goes when the recorder has no row for it: by what this app itself sees. */
 export type LiveLane = 'working' | 'needs-you' | 'idle'
 export const LIVE_LANE_SUMMARY = 'Not in the lane record yet'
+
+export interface LaneBoardOptions<Card extends { id: string }> {
+  sortMode?: LaneSortMode
+  /** Live per-card turn timestamps (ms epoch), e.g. from Antigravity's step log between recorder polls. */
+  liveTurnAt?: Readonly<Record<string, number>>
+  /** Display title lookup used by `sortMode === 'title'`. */
+  titleOf?: (card: Card) => string
+}
+
+export interface LanePinEntry {
+  column: LaneColumnId
+  index: number
+  wasUnread: boolean
+}
+
+export interface StabilizedLaneBoard<Card extends { id: string }> {
+  columns: Array<{ id: LaneColumnId; title: string; cards: Card[] }>
+  nextPins: Map<string, LanePinEntry>
+  heldReadIds: Set<string>
+  needsResort: boolean
+}
 
 /**
  * The card's own status, as its badge shows it, reduced to a lane. A finished turn is only a
@@ -69,10 +91,14 @@ export function unexplained(row: LaneStatusRow | undefined): boolean {
   return !!row && laneColumn(row) === 'idle' && (row.state !== 'idle' || !row.reason || row.reason === 'unknown')
 }
 
-function turnEndedMs(row: LaneStatusRow | undefined): number {
-  if (!row?.turn_ended_at) return -Infinity
-  const ms = Date.parse(row.turn_ended_at)
-  return Number.isFinite(ms) ? ms : -Infinity
+function turnEndedMs(row: LaneStatusRow | undefined, liveMs?: number): number {
+  const rowMs = row?.turn_ended_at ? Date.parse(row.turn_ended_at) : NaN
+  const hasRow = Number.isFinite(rowMs)
+  const hasLive = typeof liveMs === 'number' && Number.isFinite(liveMs)
+  if (hasRow && hasLive) return Math.max(rowMs, liveMs)
+  if (hasLive) return liveMs
+  if (hasRow) return rowMs
+  return -Infinity
 }
 
 /**
@@ -81,15 +107,19 @@ function turnEndedMs(row: LaneStatusRow | undefined): number {
  * A card with neither is no lane at all: a plain terminal, a note, a browser. Those are counted,
  * never given a column of their own.
  *
- * Every column autosorts unread/unseen cards to the top, then freshest `turn_ended_at` descending,
- * preserving original relative order as a tie-breaker.
+ * Columns sort according to `options.sortMode` (default `unread`: unread/unseen first, then
+ * freshest `turn_ended_at` descending, preserving original relative order as a tie-breaker).
  */
 export function laneBoardColumns<Card extends { id: string }>(
   cards: Card[],
   rows: Map<string, LaneStatusRow>,
   live: Readonly<Record<string, LiveLane>> = {},
-  unreadIds: ReadonlySet<string> = EMPTY_UNREAD
+  unreadIds: ReadonlySet<string> = EMPTY_UNREAD,
+  options: LaneBoardOptions<Card> = {}
 ) {
+  const sortMode = options.sortMode ?? 'unread'
+  const liveTurnAt = options.liveTurnAt
+  const titleOf = options.titleOf
   const columns = LANE_COLUMNS.map(column => ({ ...column, cards: [] as Card[] }))
   const byId = new Map<LaneColumnId, Card[]>(columns.map(column => [column.id, column.cards]))
   const indexOf = new Map<string, number>()
@@ -125,15 +155,119 @@ export function laneBoardColumns<Card extends { id: string }>(
 
   for (const column of columns) {
     column.cards.sort((a, b) => {
-      const unreadDiff = Number(isCardUnread(b.id)) - Number(isCardUnread(a.id))
-      if (unreadDiff !== 0) return unreadDiff
-      const timeA = turnEndedMs(rows.get(a.id))
-      const timeB = turnEndedMs(rows.get(b.id))
-      if (timeA !== timeB) return timeB > timeA ? 1 : -1
+      if (sortMode === 'title' && titleOf) {
+        const cmp = titleOf(a).localeCompare(titleOf(b), undefined, { numeric: true, sensitivity: 'base' })
+        if (cmp !== 0) return cmp
+        return (indexOf.get(a.id) ?? 0) - (indexOf.get(b.id) ?? 0)
+      }
+      if (sortMode === 'unread') {
+        const unreadDiff = Number(isCardUnread(b.id)) - Number(isCardUnread(a.id))
+        if (unreadDiff !== 0) return unreadDiff
+      }
+      const timeA = turnEndedMs(rows.get(a.id), liveTurnAt?.[a.id])
+      const timeB = turnEndedMs(rows.get(b.id), liveTurnAt?.[b.id])
+      if (sortMode === 'oldest') {
+        const hasA = Number.isFinite(timeA)
+        const hasB = Number.isFinite(timeB)
+        if (hasA !== hasB) return hasA ? -1 : 1
+        if (hasA && timeA !== timeB) return timeA < timeB ? -1 : 1
+      } else if (timeA !== timeB) {
+        return timeB > timeA ? 1 : -1
+      }
+      if (sortMode === 'newest') {
+        const unreadDiff = Number(isCardUnread(b.id)) - Number(isCardUnread(a.id))
+        if (unreadDiff !== 0) return unreadDiff
+      }
       return (indexOf.get(a.id) ?? 0) - (indexOf.get(b.id) ?? 0)
     })
   }
   return { columns, notLanes, noReason }
+}
+
+/**
+ * Holds already-placed cards in their exact column and slot while the user clicks/reads through
+ * the Lanes board so marking an unread card read never makes it vanish from `Unseen replies` or
+ * jump to the bottom of a column. Real state transitions (`working`, `needs-you`, `replaced`, or a
+ * newly unread reply arriving) still move normally; clicking Re-sort or changing the sort order
+ * passes an empty `prevPins` map to re-sort cleanly.
+ */
+export function stabilizeLaneColumns<Card extends { id: string }>(
+  freshColumns: Array<{ id: LaneColumnId; title: string; cards: Card[] }>,
+  prevPins: ReadonlyMap<string, LanePinEntry>,
+  unreadIds: ReadonlySet<string>
+): StabilizedLaneBoard<Card> {
+  if (prevPins.size === 0) {
+    const nextPins = new Map<string, LanePinEntry>()
+    for (const column of freshColumns) {
+      column.cards.forEach((card, index) => {
+        nextPins.set(card.id, { column: column.id, index, wasUnread: unreadIds.has(card.id) })
+      })
+    }
+    return { columns: freshColumns, nextPins, heldReadIds: new Set(), needsResort: false }
+  }
+
+  const pinnedByCol = new Map<LaneColumnId, Array<{ card: Card; pinIndex: number; wasUnread: boolean }>>()
+  const enteredByCol = new Map<LaneColumnId, Array<{ card: Card; naturalIndex: number }>>()
+  for (const column of freshColumns) {
+    pinnedByCol.set(column.id, [])
+    enteredByCol.set(column.id, [])
+  }
+
+  const heldReadIds = new Set<string>()
+  for (const column of freshColumns) {
+    column.cards.forEach((card, naturalIndex) => {
+      const pin = prevPins.get(card.id)
+      const isUnreadNow = unreadIds.has(card.id)
+      if (
+        pin &&
+        pin.column === 'unseen-replies' &&
+        column.id !== 'unseen-replies' &&
+        column.id !== 'working' &&
+        column.id !== 'needs-you' &&
+        column.id !== 'replaced'
+      ) {
+        // Left Unseen replies only because it was marked seen/read: keep it right where it was clicked.
+        pinnedByCol.get('unseen-replies')!.push({ card, pinIndex: pin.index, wasUnread: true })
+        heldReadIds.add(card.id)
+      } else if (pin && pin.column === column.id) {
+        pinnedByCol.get(column.id)!.push({ card, pinIndex: pin.index, wasUnread: pin.wasUnread || isUnreadNow })
+        if (pin.wasUnread && !isUnreadNow) heldReadIds.add(card.id)
+      } else {
+        enteredByCol.get(column.id)!.push({ card, naturalIndex })
+      }
+    })
+  }
+
+  const nextPins = new Map<string, LanePinEntry>()
+  let needsResort = heldReadIds.size > 0
+  const columns = freshColumns.map((freshCol) => {
+    const pinned = pinnedByCol.get(freshCol.id)!.sort((a, b) => a.pinIndex - b.pinIndex)
+    const entered = enteredByCol.get(freshCol.id)!.sort((a, b) => a.naturalIndex - b.naturalIndex)
+    const merged: Card[] = [...pinned.map((p) => p.card), ...entered.map((e) => e.card)]
+    const wasUnreadById = new Map(pinned.map((p) => [p.card.id, p.wasUnread]))
+    merged.forEach((card, index) => {
+      nextPins.set(card.id, {
+        column: freshCol.id,
+        index,
+        wasUnread: wasUnreadById.get(card.id) ?? unreadIds.has(card.id)
+      })
+    })
+    if (!needsResort) {
+      if (merged.length !== freshCol.cards.length) {
+        needsResort = true
+      } else {
+        for (let i = 0; i < merged.length; i += 1) {
+          if (merged[i].id !== freshCol.cards[i].id) {
+            needsResort = true
+            break
+          }
+        }
+      }
+    }
+    return { ...freshCol, cards: merged }
+  })
+
+  return { columns, nextPins, heldReadIds, needsResort }
 }
 
 function sentence(text: string): string {
