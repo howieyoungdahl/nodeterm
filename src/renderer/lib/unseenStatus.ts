@@ -54,6 +54,9 @@ export function isNodeUnread(
 ): boolean {
   const state = status?.state
   if (state === 'working' || state === 'waiting' || state === 'blocked') return false
+  if (status?.antigravity?.active && (status.antigravity.turn === 'working' || status.antigravity.turn === 'waiting')) {
+    return false
+  }
   if (row?.state === 'working') return false
   if (row?.state === 'waiting' && row.needs_person === true) return false
   if (status?.unread) return true

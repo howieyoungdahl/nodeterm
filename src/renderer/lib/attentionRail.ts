@@ -18,6 +18,8 @@ export interface AttentionItem {
   group: 'needs-you' | 'unread'
   preview?: string
   eventAt?: number
+  /** True when an unread item was read/clicked and is being held in place until Re-sort. */
+  heldRead?: boolean
 }
 
 export interface AttentionGroups {
@@ -34,7 +36,8 @@ function firstLine(text: string | undefined): string | undefined {
 
 function itemTimestamp(status: AgentNodeStatus | undefined, row: LaneStatusRow | undefined): number | undefined {
   const turnMs = parseIsoMs(row?.turn_ended_at)
-  const eventMs = status?.lastEventAt ?? status?.stateAt
+  const agyMs = status?.antigravity?.active ? status.antigravity.turnUpdatedAt : undefined
+  const eventMs = agyMs ?? status?.lastEventAt ?? status?.stateAt
   if (turnMs !== undefined && eventMs !== undefined) return Math.max(turnMs, eventMs)
   return turnMs ?? eventMs
 }
@@ -120,6 +123,78 @@ export function buildAttentionGroups(
     needsYou,
     unread,
     orderedIds: [...needsYou.map((i) => i.nodeId), ...unread.map((i) => i.nodeId)]
+  }
+}
+
+export interface StabilizedAttentionUnread {
+  items: AttentionItem[]
+  nextPinned: AttentionItem[]
+  heldReadCount: number
+}
+
+/**
+ * Keeps previously shown `Unread replies` items in the same slot after they are clicked/read so
+ * clicking one never makes the rail jump out from under the pointer. Items that start working,
+ * escalate to `Needs you`, or leave the canvas exit immediately; clicking Re-sort passes an empty
+ * `prevPinned` list to sweep read rows and re-sort by unread/newest.
+ */
+export function stabilizeAttentionUnread(
+  liveUnread: readonly AttentionItem[],
+  prevPinned: readonly AttentionItem[],
+  needsYouIds: ReadonlySet<string>,
+  nodeById: ReadonlyMap<string, AttentionNodeInput>,
+  statusById: Readonly<Record<string, AgentNodeStatus>>,
+  laneRows: ReadonlyMap<string, LaneStatusRow>
+): StabilizedAttentionUnread {
+  if (prevPinned.length === 0) {
+    return {
+      items: [...liveUnread],
+      nextPinned: [...liveUnread],
+      heldReadCount: 0
+    }
+  }
+  const liveById = new Map(liveUnread.map((item) => [item.nodeId, item]))
+  const kept: AttentionItem[] = []
+  const keptIds = new Set<string>()
+  let heldReadCount = 0
+
+  for (const prev of prevPinned) {
+    if (!nodeById.has(prev.nodeId) || needsYouIds.has(prev.nodeId)) continue
+    const st = statusById[prev.nodeId]
+    const row = laneRows.get(prev.nodeId)
+    const isWorking =
+      st?.state === 'working' ||
+      (st?.antigravity?.active && st.antigravity.turn === 'working') ||
+      row?.state === 'working'
+    if (isWorking) continue
+    const live = liveById.get(prev.nodeId)
+    if (live) {
+      kept.push(live)
+      keptIds.add(live.nodeId)
+    } else {
+      kept.push({
+        ...prev,
+        title: prev.title,
+        preview: unreadPreview(st, row) ?? prev.preview,
+        eventAt: itemTimestamp(st, row) ?? prev.eventAt,
+        heldRead: true
+      })
+      keptIds.add(prev.nodeId)
+      heldReadCount += 1
+    }
+  }
+
+  for (const live of liveUnread) {
+    if (!keptIds.has(live.nodeId)) {
+      kept.push(live)
+      keptIds.add(live.nodeId)
+    }
+  }
+
+  return {
+    items: kept,
+    nextPinned: kept,
+    heldReadCount
   }
 }
 

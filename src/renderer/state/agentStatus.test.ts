@@ -292,6 +292,25 @@ describe('clearUnread — cross-surface ack vs. external (host-driven) clear', (
     expect(store.getState().lastSeenById['n1']).toBeUndefined()
     expect(markedUnread).toEqual(['n1'])
   })
+
+  it('setAntigravityPanes tracks turnUpdatedAt and flags unread on live working->idle transitions only', () => {
+    const { store } = createAgentStatusSession()
+    const t0 = 1_796_350_000_000
+    // Initial idle load does not falsely mark unread.
+    store.getState().setAntigravityPanes([{ nodeId: 'agy-1', turn: 'idle', turnUpdatedAt: t0 }], t0 + 1000)
+    expect(store.getState().byId['agy-1']?.unread).toBe(false)
+    expect(store.getState().byId['agy-1']?.antigravity?.turnUpdatedAt).toBe(t0)
+
+    // Live working -> idle marks unread when not active/seen.
+    store.getState().setAntigravityPanes([{ nodeId: 'agy-1', turn: 'working', turnUpdatedAt: t0 + 5_000 }], t0 + 6_000)
+    store.getState().setAntigravityPanes([{ nodeId: 'agy-1', turn: 'idle', turnUpdatedAt: t0 + 20_000 }], t0 + 21_000)
+    expect(store.getState().byId['agy-1']?.unread).toBe(true)
+    expect(store.getState().byId['agy-1']?.antigravity?.turnUpdatedAt).toBe(t0 + 20_000)
+
+    // Starting a new turn clears unread.
+    store.getState().setAntigravityPanes([{ nodeId: 'agy-1', turn: 'working', turnUpdatedAt: t0 + 30_000 }], t0 + 31_000)
+    expect(store.getState().byId['agy-1']?.unread).toBe(false)
+  })
 })
 
 describe('the verified evidence for a transition', () => {

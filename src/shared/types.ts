@@ -3379,6 +3379,8 @@ export interface AntigravityPane {
   nodeId: string
   conversationId?: string
   turn?: AntigravityTurn
+  /** When the newest step in the current turn last changed or completed (ms epoch). */
+  turnUpdatedAt?: number
   /** The model id of the newest generation, e.g. `gemini-4-neon-xhigh`. */
   model?: string
   /** That id written as the chips write models, e.g. `Neon 4 xhigh`. */

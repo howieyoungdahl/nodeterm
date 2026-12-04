@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { KanbanLabel, ProjectKanban } from '@shared/types'
 import { AGENT_CONFIG, BUILTIN_AGENT_IDS, type AgentId } from '@shared/agents/config'
 import { useViewMode } from '../../state/viewMode'
@@ -22,7 +22,17 @@ import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
 import { taskBoardMatrix } from '../../lib/taskBoardColumns'
-import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane, type LiveLane } from '../../lib/laneBoardColumns'
+import {
+  LIVE_LANE_SUMMARY,
+  NO_REASON,
+  laneBoardColumns,
+  laneCardSummary,
+  liveLane,
+  stabilizeLaneColumns,
+  type LanePinEntry,
+  type LaneSortMode,
+  type LiveLane
+} from '../../lib/laneBoardColumns'
 import { effectiveLaneRow, isLaneRowUnseen } from '../../lib/unseenStatus'
 import { statusViewFor } from '../../lib/nodeStatusView'
 import type { ExternalTask } from '@shared/external-task-board'
@@ -133,6 +143,14 @@ const isProviderDrag = (drag: CardDrag): drag is Extract<CardDrag, { sourceId: '
 const NO_LABELS: KanbanLabel[] = []
 const NO_CARDS: KanbanSession[] = []
 const NO_TASKS = new Map<string, ExternalTask>()
+const NO_HELD_READ = new Set<string>()
+const EMPTY_LANE_PINS: ReadonlyMap<string, LanePinEntry> = new Map()
+const LANE_SORT_LABELS: Record<LaneSortMode, string> = {
+  unread: 'Unread first',
+  newest: 'Newest first',
+  oldest: 'Stalest first',
+  title: 'Title A-Z'
+}
 
 /** Full-page session board OVER the canvas. The canvas stays mounted underneath (its
  *  agent-status listeners must keep running, and display:none would 0×0-resize every
@@ -164,6 +182,10 @@ export const KanbanView = memo(function KanbanView({
   const [workflowFilter, setWorkflowFilter] = useState('')
   const [modelFilter, setModelFilter] = useState('')
   const [laneView, setLaneView] = useState<'columns' | 'lights'>('columns')
+  const [laneSortMode, setLaneSortMode] = useState<LaneSortMode>('unread')
+  const [laneSortRev, setLaneSortRev] = useState(0)
+  const lanePinsRef = useRef<Map<string, LanePinEntry>>(new Map())
+  const lanePinsScopeRef = useRef<string>('')
   const [backgroundMenu, setBackgroundMenu] = useState<{ x: number; y: number } | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [source, setSource] = useState<KanbanSource>('all')
@@ -243,6 +265,14 @@ export const KanbanView = memo(function KanbanView({
       const antigravity = s.byId[id]?.antigravity
       const label = antigravity?.active ? antigravity.modelLabel || antigravity.model : undefined
       return label ? [[id, label]] : []
+    }) : []
+  )))
+  const antigravityTurnAt = useAgentStatus(useShallow((s): Record<string, number> => Object.fromEntries(
+    laneMode ? sessions.flatMap(({ id }) => {
+      const antigravity = s.byId[id]?.antigravity
+      return antigravity?.active && typeof antigravity.turnUpdatedAt === 'number'
+        ? [[id, antigravity.turnUpdatedAt]]
+        : []
     }) : []
   )))
   const contextModels = useContextWindow(useShallow((s): Record<string, string> => Object.fromEntries(
@@ -550,9 +580,29 @@ export const KanbanView = memo(function KanbanView({
           (cardMeta(board, id)?.category ?? parseTaskPlanning(card.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
           ? [card] : []
       })
-      const placed = laneBoardColumns(own, laneRows, liveLanes, unreadIds)
-      return { matrix: null, lanes: placed.columns, noReason: placed.noReason,
-        ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
+      const placed = laneBoardColumns(own, laneRows, liveLanes, unreadIds, {
+        sortMode: laneSortMode,
+        liveTurnAt: antigravityTurnAt,
+        titleOf: (card) => taskDisplayTitle(card.title, card.titleAuto, externalTasks.get(card.id))
+      })
+      const effectiveUnread = new Set<string>()
+      for (const card of own) {
+        if (unreadIds.has(card.id) || laneRows.get(card.id)?.unseen === true) effectiveUnread.add(card.id)
+      }
+      const pinScope = `${projectId}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
+      const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
+      const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread)
+      return {
+        matrix: null,
+        lanes: stabilized.columns,
+        noReason: placed.noReason,
+        nextLanePins: stabilized.nextPins,
+        heldReadIds: stabilized.heldReadIds,
+        needsResort: stabilized.needsResort,
+        pinScope,
+        ungrouped: NO_CARDS,
+        byColumn: new Map<string, KanbanSession[]>()
+      }
     }
     if (taskMode) {
       return { matrix: taskBoardMatrix(toCards(vis(sessionIds)), placement, catalog ?? { workflows: [], stages: [] }, taskMode, workflow),
@@ -560,7 +610,17 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels, laneSortMode, laneSortRev, antigravityTurnAt, externalTasks, projectId, laneStatus])
+
+  useLayoutEffect(() => {
+    if (!laneMode || !columnCards.nextLanePins) return
+    lanePinsScopeRef.current = columnCards.pinScope ?? ''
+    lanePinsRef.current = columnCards.nextLanePins
+  }, [laneMode, columnCards])
+
+  const heldReadIds = columnCards.heldReadIds ?? NO_HELD_READ
+  const laneHeldCount = heldReadIds.size
+  const laneNeedsResort = Boolean(columnCards.needsResort)
 
   // Stable column/card plumbing — every handler the memoized columns receive is identity-stable
   // across renders (the column binds its own id; cards bind theirs).
@@ -660,6 +720,8 @@ export const KanbanView = memo(function KanbanView({
           : Object.hasOwn(liveLanes, s.id) ? LIVE_LANE_SUMMARY : undefined}
         laneModel={laneModels.labels.get(s.id)}
         laneUnseen={isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
+        laneHeldRead={laneMode && heldReadIds.has(s.id)}
+        laneTurnEndedAt={laneMode && laneRows.get(s.id)?.state !== 'working' ? laneRows.get(s.id)?.turn_ended_at : undefined}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
@@ -842,6 +904,39 @@ export const KanbanView = memo(function KanbanView({
           <option value="priority">{workflowBoard ? 'Work Board urgency' : 'Priority'}</option>
         </select>}
         {!laneMode && board.github && <KanbanSourceFilter value={source} onChange={setSource} />}
+        {laneMode && laneView === 'columns' && (
+          <div className="kanban-lanes-sort" role="group" aria-label="Lane sort">
+            <select
+              aria-label="Lane sort"
+              value={laneSortMode}
+              title="Sort order when you open Lanes or click Re-sort. Clicked unread cards stay in place until you re-sort."
+              onChange={(e) => {
+                const next = e.target.value as LaneSortMode
+                if (next === 'unread' || next === 'newest' || next === 'oldest' || next === 'title') {
+                  setLaneSortMode(next)
+                  setLaneSortRev((v) => v + 1)
+                }
+              }}
+            >
+              <option value="unread">Sort: Unread first</option>
+              <option value="newest">Sort: Newest first</option>
+              <option value="oldest">Sort: Stalest first</option>
+              <option value="title">Sort: Title A-Z</option>
+            </select>
+            <button
+              type="button"
+              className={`kanban-lanes-resort${laneHeldCount > 0 || laneNeedsResort ? ' kanban-lanes-resort--pending' : ''}`}
+              title={
+                laneHeldCount > 0
+                  ? `Clear ${laneHeldCount} read card${laneHeldCount === 1 ? '' : 's'} held in place and re-sort (${LANE_SORT_LABELS[laneSortMode]})`
+                  : `Re-sort lanes (${LANE_SORT_LABELS[laneSortMode]})`
+              }
+              onClick={() => setLaneSortRev((v) => v + 1)}
+            >
+              {laneHeldCount > 0 ? `Re-sort · ${laneHeldCount}` : 'Re-sort'}
+            </button>
+          </div>
+        )}
         {laneMode && <select aria-label="Model" value={modelFilter} onChange={e => setModelFilter(e.target.value)}>
           <option value="">All models</option>
           {laneModels.choices.map(model => <option key={model} value={`model:${model}`}>{model}</option>)}

@@ -1,4 +1,4 @@
-import { readdir, readFile, readlink } from 'node:fs/promises'
+import { readdir, readFile, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { AntigravityPane, AntigravityTurn } from '../shared/types'
 import { geminiWindowFor } from './model-window'
@@ -175,6 +175,46 @@ function backgroundRunning(db: InstanceType<SqliteModule['DatabaseSync']>, conve
   return started.size > 0
 }
 
+const META_TIME_FIELDS = new Set([1, 6, 7, 8, 32])
+
+/**
+ * Latest `google.protobuf.Timestamp` (ms epoch) carried by one `steps.metadata` protobuf blob,
+ * checking fields 1 (created), 6 (viewable), 7 (generated), 8 (completed), and 32 (updated).
+ * Returns null when the blob holds no valid timestamp.
+ */
+export function stepTimestampFromMetadata(blob: Uint8Array): number | null {
+  try {
+    let best: number | null = null
+    let i = 0
+    while (i < blob.length) {
+      const [key, next] = varint(blob, i)
+      i = next
+      const wire = key % 8
+      const field = Math.floor(key / 8)
+      if (wire === 0) i = varint(blob, i)[1]
+      else if (wire === 1) i += 8
+      else if (wire === 5) i += 4
+      else if (wire === 2) {
+        const [len, start] = varint(blob, i)
+        if (start + len > blob.length) return best
+        if (META_TIME_FIELDS.has(field)) {
+          const sub = blob.subarray(start, start + len)
+          const secs = intField(sub, 1)
+          const nanos = intField(sub, 2) ?? 0
+          if (secs !== null && secs >= 1_500_000_000 && secs <= 4_000_000_000 && nanos >= 0 && nanos < 1_000_000_000) {
+            const ms = Math.round(secs * 1000 + nanos / 1e6)
+            if (best === null || ms > best) best = ms
+          }
+        }
+        i = start + len
+      } else return best
+    }
+    return best
+  } catch {
+    return null
+  }
+}
+
 /** The model id of one `gen_metadata` row (field 3 → 28), when it is a plain model id. */
 export function modelFromGenMetadata(blob: Uint8Array): string | null {
   try {
@@ -273,9 +313,20 @@ function loadSqlite(): Promise<SqliteModule | null> {
 }
 
 /** Read one conversation file without writing to it. `commandProcess`: agy has a child process. */
-export async function readConversation(path: string, commandProcess = false): Promise<Pick<AntigravityPane, 'turn' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
+export async function readConversation(path: string, commandProcess = false): Promise<Pick<AntigravityPane, 'turn' | 'turnUpdatedAt' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
   const mod = await loadSqlite()
   if (!mod) return {}
+  let fileChangedMs: number | undefined
+  try {
+    fileChangedMs = Math.round((await stat(path)).mtimeMs)
+    try {
+      // Only a non-empty WAL holds uncheckpointed writes; a 0-byte -wal file is a SQLite read/checkpoint artifact.
+      const wal = await stat(`${path}-wal`)
+      if (wal.size > 0) fileChangedMs = Math.max(fileChangedMs, Math.round(wal.mtimeMs))
+    } catch { /* no WAL */ }
+  } catch {
+    return {}
+  }
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined
   try {
     db = new mod.DatabaseSync(path, { readOnly: true })
@@ -292,12 +343,23 @@ export async function readConversation(path: string, commandProcess = false): Pr
     }))
     // Only a trailing reply's payload is read: whether it calls a tool, and what it still waits on.
     const last = steps[steps.length - 1]
+    const lastIdx = rows.length > 0 ? (rows[rows.length - 1].idx as number) : undefined
     let waits = false
-    if (last && last.type === PLANNER_RESPONSE && !ENDED.has(last.status)) {
-      const payload = (db.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(rows[rows.length - 1].idx as number) as
+    if (last && last.type === PLANNER_RESPONSE && !ENDED.has(last.status) && lastIdx !== undefined) {
+      const payload = (db.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(lastIdx) as
         { p?: unknown } | undefined)?.p
       last.callsTool = payload instanceof Uint8Array && replyCallsTool(payload)
       if (!last.callsTool) waits = backgroundRunning(db, basename(path, '.db'), commandProcess)
+    }
+    let stepAtMs: number | null = null
+    if (lastIdx !== undefined) {
+      try {
+        const meta = (db.prepare('SELECT metadata AS m FROM steps WHERE idx = ?').get(lastIdx) as
+          { m?: unknown } | undefined)?.m
+        if (meta instanceof Uint8Array) stepAtMs = stepTimestampFromMetadata(meta)
+      } catch {
+        // Older or minimal test tables without a `metadata` column fall back to file mtime.
+      }
     }
     const earlier = db.prepare(
       `SELECT COUNT(*) AS n FROM steps
@@ -311,8 +373,10 @@ export async function readConversation(path: string, commandProcess = false): Pr
     const used = data ? contextFromGenMetadata(data) : null
     const window = geminiWindowFor(model)
     const turn = turnFromSteps(steps, commandProcess && Number(earlier?.n ?? 0) > 0, waits)
+    const turnUpdatedAt = turn ? (stepAtMs ?? fileChangedMs) : undefined
     return {
       ...(turn ? { turn } : {}),
+      ...(turnUpdatedAt !== undefined ? { turnUpdatedAt } : {}),
       ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}),
       ...(used !== null && window ? { usedTokens: used, windowTokens: window } : {})
     }

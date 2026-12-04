@@ -45,6 +45,31 @@ describe('statusViewFor', () => {
     expect(statusViewFor(status, NOW)).toMatchObject({ kind: 'limited', word: 'LIMIT', stale: false })
   })
 
+  it('shows Antigravity turn age and marks stale when turnUpdatedAt is past the freshness window', () => {
+    const fresh: AgentNodeStatus = {
+      unread: false,
+      antigravity: { active: true, observedAt: NOW, turn: 'idle', turnUpdatedAt: NOW - 4 * 60_000 }
+    }
+    const freshView = statusViewFor(fresh, NOW)
+    expect(freshView).toMatchObject({ kind: 'idle', age: '4m', stale: false })
+    expect(freshView.detail).toContain('4m ago')
+
+    const stale: AgentNodeStatus = {
+      unread: false,
+      antigravity: { active: true, observedAt: NOW, turn: 'idle', turnUpdatedAt: NOW - 3 * 60 * 60_000 }
+    }
+    const staleView = statusViewFor(stale, NOW)
+    expect(staleView).toMatchObject({ kind: 'idle', age: '3h', stale: true })
+    expect(staleView.detail).toContain('3h ago')
+    expect(staleView.detail).toContain('stale')
+
+    const staleWorking: AgentNodeStatus = {
+      unread: false,
+      antigravity: { active: true, observedAt: NOW, turn: 'working', turnUpdatedAt: NOW - (NODE_STATUS_STALE_MS + 60_000) }
+    }
+    expect(statusViewFor(staleWorking, NOW)).toMatchObject({ kind: 'working', age: '11m', stale: true })
+  })
+
   it('is unknown for a node the store has never heard of', () => {
     expect(statusViewFor(undefined, NOW).kind).toBe('unknown')
   })

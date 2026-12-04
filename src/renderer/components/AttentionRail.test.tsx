@@ -125,14 +125,22 @@ describe('AttentionRail', () => {
     expect(onFocusNode).toHaveBeenCalledTimes(1)
     expect(onFocusNode).toHaveBeenCalledWith('unread-new')
 
-    // Clicking inline mark-seen clears the unread item immediately without calling onFocusNode.
+    // Clicking inline mark-seen marks the item read in place without calling onFocusNode or shifting the list.
     act(() => {
       oldRow.querySelector<HTMLButtonElement>('.attention-rail__mark-seen')!.click()
     })
     expect(onFocusNode).toHaveBeenCalledTimes(1)
-    expect(host.querySelector('[data-node-id="unread-old"]')).toBeNull()
+    expect([...host.querySelectorAll('section[aria-label="Unread replies"] .attention-rail__item')].map((el) => el.getAttribute('data-node-id'))).toEqual([
+      'unread-new',
+      'unread-old'
+    ])
+    const heldOld = host.querySelector('[data-node-id="unread-old"]')!
+    expect(heldOld.classList.contains('attention-rail__item--read')).toBe(true)
+    expect(heldOld.querySelector('.attention-rail__read-pill')?.textContent).toBe('READ')
+    const resortBtn = host.querySelector<HTMLButtonElement>('.attention-rail__resort')!
+    expect(resortBtn.textContent).toBe('Re-sort · 1')
 
-    // Collapse to compact pill and expand back.
+    // Collapse to compact pill shows active count (3) and expands back.
     act(() => {
       host.querySelector<HTMLButtonElement>('.attention-rail__toggle')!.click()
     })
@@ -144,6 +152,38 @@ describe('AttentionRail', () => {
       pill.click()
     })
     expect(host.querySelector('.attention-rail__body')).not.toBeNull()
+
+    // Clicking Re-sort sweeps the held read item cleanly.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.attention-rail__resort')!.click()
+    })
+    expect(host.querySelector('[data-node-id="unread-old"]')).toBeNull()
+    expect(host.querySelector('.attention-rail__resort')).toBeNull()
+  })
+
+  it('uses live Antigravity turnUpdatedAt to show turn age and warm highlight on Neon cards', () => {
+    act(() => {
+      useAgentStatus.setState({
+        byId: {
+          'neon-1': {
+            unread: true,
+            antigravity: { active: true, observedAt: NOW, turn: 'idle', turnUpdatedAt: NOW - 45 * 60_000 }
+          }
+        },
+        lastSeenById: {}
+      })
+      root.render(
+        <AttentionRail
+          nodes={[{ id: 'neon-1', title: 'Neon lane' }]}
+          onFocusNode={vi.fn()}
+          onJumpNext={vi.fn()}
+          now={NOW}
+        />
+      )
+    })
+    const row = host.querySelector('[data-node-id="neon-1"]')!
+    expect(row.querySelector('.attention-rail__age')?.textContent).toBe('45m')
+    expect(row.querySelector('.attention-rail__age')?.classList.contains('attention-rail__age--warm')).toBe(true)
   })
 
   it('cycles cleanly across Needs you and Unread items and matches Alt+N across platforms', () => {

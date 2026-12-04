@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAgentStatus } from '../state/agentStatus'
 import { useExternalBoard } from '../state/externalTaskBoard'
 import { useProjects } from '../state/projects'
@@ -6,9 +6,12 @@ import {
   buildAttentionGroups,
   formatCompactAge,
   isWarmUnseenAge,
+  stabilizeAttentionUnread,
   type AttentionItem,
   type AttentionNodeInput
 } from '../lib/attentionRail'
+
+const EMPTY_PINNED_ATTENTION: readonly AttentionItem[] = []
 
 export interface AttentionRailProps {
   nodes: readonly AttentionNodeInput[]
@@ -36,6 +39,9 @@ export const AttentionRail = memo(function AttentionRail({
   const tasks = useExternalBoard((s) => (s.project === activeProjectId ? s.tasks : undefined))
 
   const [collapsed, setCollapsed] = useState(defaultCollapsed)
+  const [sortRev, setSortRev] = useState(0)
+  const pinnedUnreadRef = useRef<readonly AttentionItem[]>(EMPTY_PINNED_ATTENTION)
+  const pinnedScopeRef = useRef<string>('')
   const [tickNow, setTickNow] = useState(() => controlledNow ?? Date.now())
   const now = controlledNow ?? tickNow
 
@@ -43,21 +49,40 @@ export const AttentionRail = memo(function AttentionRail({
     () => buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks),
     [nodes, statusById, lastSeenById, laneStatus, tasks]
   )
-  const total = groups.needsYou.length + groups.unread.length
+  const stabilizedUnread = useMemo(() => {
+    const scope = `${activeProjectId}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}`
+    const prevPinned = pinnedScopeRef.current === scope ? pinnedUnreadRef.current : EMPTY_PINNED_ATTENTION
+    const needsYouIds = new Set(groups.needsYou.map((item) => item.nodeId))
+    const nodeById = new Map(nodes.map((n) => [n.id, n]))
+    const laneRows = new Map(laneStatus?.rows.map((r) => [r.node, r]))
+    const result = stabilizeAttentionUnread(groups.unread, prevPinned, needsYouIds, nodeById, statusById, laneRows)
+    return { ...result, scope }
+  }, [activeProjectId, sortRev, laneStatus, groups, nodes, statusById])
+
+  useLayoutEffect(() => {
+    pinnedScopeRef.current = stabilizedUnread.scope
+    pinnedUnreadRef.current = stabilizedUnread.nextPinned
+  }, [stabilizedUnread])
+
+  const unreadItems = stabilizedUnread.items
+  const heldReadCount = stabilizedUnread.heldReadCount
+  const liveTotal = groups.needsYou.length + groups.unread.length
+  const visibleTotal = groups.needsYou.length + unreadItems.length
 
   useEffect(() => {
-    if (controlledNow !== undefined || total === 0 || collapsed) return
+    if (controlledNow !== undefined || visibleTotal === 0 || collapsed) return
     setTickNow(Date.now())
     const timer = window.setInterval(() => setTickNow(Date.now()), 30_000)
     return () => window.clearInterval(timer)
-  }, [controlledNow, total, collapsed])
+  }, [controlledNow, visibleTotal, collapsed])
 
-  if (total === 0) return null
+  if (visibleTotal === 0) return null
 
   const hasNeedsYou = groups.needsYou.length > 0
   const hasUnread = groups.unread.length > 0
 
   if (collapsed) {
+    if (liveTotal === 0) return null
     return (
       <div className="attention-rail attention-rail--collapsed" data-canvas-chrome>
         <button
@@ -66,12 +91,12 @@ export const AttentionRail = memo(function AttentionRail({
             hasNeedsYou ? ' attention-rail__pill--needs-you' : ''
           }`}
           aria-expanded={false}
-          aria-label={`Open attention rail (${total} items)`}
-          title={`Attention (${total}). Press ${shortcutHint} to jump to next`}
+          aria-label={`Open attention rail (${liveTotal} items)`}
+          title={`Attention (${liveTotal}). Press ${shortcutHint} to jump to next`}
           onClick={() => setCollapsed(false)}
         >
           <span className="attention-rail__pill-dot" aria-hidden="true" />
-          <span>Attention · {total}</span>
+          <span>Attention · {liveTotal}</span>
         </button>
       </div>
     )
@@ -79,12 +104,14 @@ export const AttentionRail = memo(function AttentionRail({
 
   const renderItem = (item: AttentionItem) => {
     const age = formatCompactAge(item.eventAt, now)
-    const warm = isWarmUnseenAge(item.eventAt, now)
+    const warm = !item.heldRead && isWarmUnseenAge(item.eventAt, now)
     const isUnreadItem = item.group === 'unread'
     return (
       <div
         key={item.nodeId}
-        className={`attention-rail__item attention-rail__item--${item.group}`}
+        className={`attention-rail__item attention-rail__item--${item.group}${
+          item.heldRead ? ' attention-rail__item--read' : ''
+        }`}
         data-node-id={item.nodeId}
       >
         <button
@@ -95,6 +122,11 @@ export const AttentionRail = memo(function AttentionRail({
         >
           <div className="attention-rail__item-head">
             <span className="attention-rail__item-title">{item.title}</span>
+            {item.heldRead && (
+              <span className="attention-rail__read-pill" title="Read — held in place until Re-sort">
+                READ
+              </span>
+            )}
             {age && (
               <span
                 className={`attention-rail__age${warm ? ' attention-rail__age--warm' : ''}`}
@@ -108,7 +140,7 @@ export const AttentionRail = memo(function AttentionRail({
             <div className="attention-rail__item-preview">{item.preview}</div>
           )}
         </button>
-        {isUnreadItem && (
+        {isUnreadItem && !item.heldRead && (
           <button
             type="button"
             className="attention-rail__mark-seen"
@@ -122,6 +154,20 @@ export const AttentionRail = memo(function AttentionRail({
             ✓
           </button>
         )}
+        {isUnreadItem && item.heldRead && (
+          <button
+            type="button"
+            className="attention-rail__keep-unread"
+            title="Mark unread again"
+            aria-label={`Keep ${item.title} unread`}
+            onClick={(e) => {
+              e.stopPropagation()
+              useAgentStatus.getState().markUnread(item.nodeId, { clearSeen: true })
+            }}
+          >
+            ↺
+          </button>
+        )}
       </div>
     )
   }
@@ -130,8 +176,18 @@ export const AttentionRail = memo(function AttentionRail({
     <aside className="attention-rail" aria-label="Attention rail" data-canvas-chrome>
       <div className="attention-rail__header">
         <span className="attention-rail__title">Attention</span>
-        <span className="attention-rail__total">{total}</span>
+        <span className="attention-rail__total">{liveTotal}</span>
         <div className="attention-rail__actions">
+          {heldReadCount > 0 && (
+            <button
+              type="button"
+              className="attention-rail__resort"
+              title={`Clear ${heldReadCount} read item${heldReadCount === 1 ? '' : 's'} held in place and re-sort by unread`}
+              onClick={() => setSortRev((v) => v + 1)}
+            >
+              Re-sort · {heldReadCount}
+            </button>
+          )}
           <button
             type="button"
             className="attention-rail__next"
@@ -165,7 +221,7 @@ export const AttentionRail = memo(function AttentionRail({
             </div>
           </section>
         )}
-        {groups.unread.length > 0 && (
+        {unreadItems.length > 0 && (
           <section className="attention-rail__section" aria-label="Unread replies">
             <div className="attention-rail__section-head attention-rail__section-head--unread">
               <span className="attention-rail__section-dot" aria-hidden="true" />
@@ -173,7 +229,7 @@ export const AttentionRail = memo(function AttentionRail({
               <span className="attention-rail__section-count">{groups.unread.length}</span>
             </div>
             <div className="attention-rail__list">
-              {groups.unread.map(renderItem)}
+              {unreadItems.map(renderItem)}
             </div>
           </section>
         )}

@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, expect, it } from 'vitest'
-import { agyHasChild, antigravityModelLabel, modelFromGenMetadata, readConversation, replyCallsTool, turnFromSteps } from './antigravity-session'
+import { agyHasChild, antigravityModelLabel, modelFromGenMetadata, readConversation, replyCallsTool, stepTimestampFromMetadata, turnFromSteps } from './antigravity-session'
 
 // A gen_metadata row the way agy 1.5.21 writes it: field 3 is the request config and its field 28
 // the model id. Field 1 (the chat) comes first, as in the real rows.
@@ -40,8 +40,70 @@ async function conversation(steps: Array<[number, number, (string | Uint8Array)?
 it('reads a finished turn as idle and names the model from the newest generation', async () => {
   // An earlier turn left a command RUNNING; only steps since the newest user input count.
   const path = await conversation([[14, 3], [21, 2], [14, 3], [15, 3], [132, 3], [15, 3]], 'gemini-4-neon-xhigh')
-  expect(await readConversation(path)).toEqual({ turn: 'idle', model: 'gemini-4-neon-xhigh', modelLabel: 'Neon 4 xhigh',
-    usedTokens: 2899 + 424503, windowTokens: 1_048_576 })
+  expect(await readConversation(path)).toEqual({
+    turn: 'idle',
+    turnUpdatedAt: expect.any(Number),
+    model: 'gemini-4-neon-xhigh',
+    modelLabel: 'Neon 4 xhigh',
+    usedTokens: 2899 + 424503,
+    windowTokens: 1_048_576
+  })
+})
+
+function encodeVarint(value: number): number[] {
+  const out: number[] = []
+  let n = value
+  while (true) {
+    const byte = n & 0x7f
+    n = Math.floor(n / 128)
+    out.push(n > 0 ? byte | 0x80 : byte)
+    if (n === 0) return out
+  }
+}
+
+function encodeTimestampField(fieldNum: number, secs: number, nanos = 0): Uint8Array {
+  const inner = [0x08, ...encodeVarint(secs), ...(nanos ? [0x10, ...encodeVarint(nanos)] : [])]
+  return Uint8Array.from([...encodeVarint(fieldNum * 8 + 2), ...encodeVarint(inner.length), ...inner])
+}
+
+it('reads step metadata timestamps over file mtimes and ignores empty 0-byte WAL files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nt-agy-ts-'))
+  dirs.push(dir)
+  const path = join(dir, 'conversation.db')
+  const db = new DatabaseSync(path)
+  db.exec('CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, metadata blob, step_payload blob)')
+  db.exec('CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0)')
+  const createdSec = 1_796_350_000
+  const completedSec = 1_796_350_045
+  const createdField = encodeTimestampField(1, createdSec)
+  const completedField = encodeTimestampField(8, completedSec, 250_000_000)
+  const metaBlob = Uint8Array.from([...createdField, ...completedField])
+  expect(stepTimestampFromMetadata(metaBlob)).toBe(completedSec * 1000 + 250)
+  expect(stepTimestampFromMetadata(Uint8Array.from([0x08, 0x01]))).toBeNull()
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (0, 14, 3, NULL, NULL)').run()
+  db.prepare('INSERT INTO steps (idx, step_type, status, metadata, step_payload) VALUES (1, 15, 3, ?, NULL)').run(metaBlob)
+  db.close()
+
+  // Even when .db and a non-empty .db-wal have newer mtimes, the step's own metadata timestamp wins.
+  await writeFile(`${path}-wal`, Buffer.from('wal-bytes'))
+  const nowSec = Math.floor(Date.now() / 1000)
+  await utimes(path, nowSec, nowSec)
+  await utimes(`${path}-wal`, nowSec, nowSec)
+  const fromMeta = await readConversation(path)
+  expect(fromMeta.turn).toBe('idle')
+  expect(fromMeta.turnUpdatedAt).toBe(completedSec * 1000 + 250)
+
+  // Fallback without metadata: a 0-byte -wal file is ignored, while a non-empty -wal file updates mtime.
+  const fallback = await conversation([[14, 3], [15, 3]])
+  const oldSec = 1_796_300_000
+  const recentSec = 1_796_300_500
+  await utimes(fallback, oldSec, oldSec)
+  await writeFile(`${fallback}-wal`, Buffer.alloc(0))
+  await utimes(`${fallback}-wal`, recentSec, recentSec)
+  expect((await readConversation(fallback)).turnUpdatedAt).toBe(oldSec * 1000)
+  await writeFile(`${fallback}-wal`, Buffer.from('wal-frame'))
+  await utimes(`${fallback}-wal`, recentSec, recentSec)
+  expect((await readConversation(fallback)).turnUpdatedAt).toBe(recentSec * 1000)
 })
 
 it('keeps a turn working while a step runs, including a background command after the reply', () => {

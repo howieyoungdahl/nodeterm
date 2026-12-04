@@ -55,6 +55,8 @@ export interface AgentNodeStatus {
     observedAt: number
     /** The turn and model Antigravity's own local files show, when the host could read them. */
     turn?: AntigravityTurn
+    /** When that turn's newest step last changed or finished (ms epoch). */
+    turnUpdatedAt?: number
     model?: string
     modelLabel?: string
     /** Keys this pane's context meter: `antigravity:<conversation id>`. */
@@ -631,13 +633,36 @@ export function createAgentStatusSession(
           const pane = active.get(id)
           if (!pane && !prior?.active) continue
           const usageKey = pane?.conversationId && pane.usedTokens !== undefined ? `antigravity:${pane.conversationId}` : undefined
-          if (pane && prior?.active && prior.turn === pane.turn && prior.model === pane.model && prior.usageKey === usageKey) {
+          const turnFinishedNow = Boolean(pane && prior?.active && prior.turn === 'working' && pane.turn === 'idle')
+          const turnAt = pane?.turnUpdatedAt ?? observedAt
+          const shouldMarkUnread = turnFinishedNow && s.activeId !== id && (s.lastSeenById[id] ?? 0) < turnAt
+          const shouldClearUnread = Boolean(pane?.turn === 'working' && status?.unread)
+          if (
+            pane &&
+            prior?.active &&
+            prior.turn === pane.turn &&
+            prior.turnUpdatedAt === pane.turnUpdatedAt &&
+            prior.model === pane.model &&
+            prior.usageKey === usageKey &&
+            !shouldMarkUnread &&
+            !shouldClearUnread
+          ) {
             prior.observedAt = observedAt
           } else {
+            const prevEntry = status ?? EMPTY
             byId[id] = {
-              ...(status ?? EMPTY),
+              ...prevEntry,
+              ...(shouldMarkUnread ? { unread: true } : shouldClearUnread ? { unread: false } : {}),
               antigravity: pane
-                ? { active: true, observedAt, turn: pane.turn, model: pane.model, modelLabel: pane.modelLabel, usageKey }
+                ? {
+                    active: true,
+                    observedAt,
+                    turn: pane.turn,
+                    turnUpdatedAt: pane.turnUpdatedAt,
+                    model: pane.model,
+                    modelLabel: pane.modelLabel,
+                    usageKey
+                  }
                 : { active: false, observedAt: prior!.observedAt }
             }
             changed = true
