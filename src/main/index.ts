@@ -148,6 +148,7 @@ import {
   recordAgentEvent,
   ackDone,
   markNodeUnread,
+  recordNodeUserInput,
   registerAgentStatusSnapshotIpc,
   recordRawToolEvent,
   recordContextUsage,
@@ -2440,6 +2441,9 @@ app.whenReady().then(async () => {
   })
   corePlatform.handle(IPC.agentMarkUnread, (nodeId: string) => {
     markNodeUnread(nodeId)
+  })
+  corePlatform.handle(IPC.agentRecordUserInput, (nodeId: string) => {
+    recordNodeUserInput(nodeId)
   })
   // Last-known status for every node the mirror can still speak for — a PULL seed so a freshly
   // (re)loaded renderer paints badges before the next hook event. The mirror restores its map at

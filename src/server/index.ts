@@ -90,6 +90,7 @@ import {
   recordAgentEvent,
   ackDone,
   markNodeUnread,
+  recordNodeUserInput,
   registerAgentStatusSnapshotIpc,
   setMirrorSettingsProvider,
   setMirrorServerProvider,
@@ -644,6 +645,9 @@ export async function startServer(
   })
   platform.handle(IPC.agentMarkUnread, (nodeId: string) => {
     markNodeUnread(nodeId)
+  })
+  platform.handle(IPC.agentRecordUserInput, (nodeId: string) => {
+    recordNodeUserInput(nodeId)
   })
   // Last-known status for every node the mirror can still speak for — a PULL seed so a freshly
   // (re)loaded browser tab paints badges before the next hook event. The mirror restores its map at

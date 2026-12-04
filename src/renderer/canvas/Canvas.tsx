@@ -6828,7 +6828,12 @@ export function Canvas() {
 
   const attentionNodesSig = nodes
     .filter((n) => (n.type ?? 'terminal') === 'terminal' && !n.data.cleanupArchiveId)
-    .map((n) => `${n.id}\0${n.data.title ?? ''}\0${n.data.titleAuto === false ? '0' : '1'}`)
+    .map(
+      (n) =>
+        `${n.id}\0${n.data.title ?? ''}\0${n.data.titleAuto === false ? '0' : '1'}\0${
+          n.data.assistantCreation || n.data.role === 'worker' || (n.data.role as string | undefined) === 'director' ? '1' : '0'
+        }\0${n.data.parentNodeId ?? ''}`
+    )
     .join('\n')
   const attentionNodes = useMemo<AttentionNodeInput[]>(
     () =>
@@ -6837,7 +6842,9 @@ export function Canvas() {
         .map((n) => ({
           id: n.id,
           title: (n.data.title as string) || n.id,
-          titleAuto: n.data.titleAuto as boolean | undefined
+          titleAuto: n.data.titleAuto as boolean | undefined,
+          agentCreated: Boolean(n.data.assistantCreation || n.data.role === 'worker' || (n.data.role as string | undefined) === 'director'),
+          parentNodeId: n.data.parentNodeId as string | undefined
         })),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [attentionNodesSig]
@@ -6855,14 +6862,25 @@ export function Canvas() {
       .map((n) => ({
         id: n.id,
         title: (n.data.title as string) || n.id,
-        titleAuto: n.data.titleAuto as boolean | undefined
+        titleAuto: n.data.titleAuto as boolean | undefined,
+        agentCreated: Boolean(n.data.assistantCreation || n.data.role === 'worker' || (n.data.role as string | undefined) === 'director'),
+        parentNodeId: n.data.parentNodeId as string | undefined
       }))
-    const { byId, lastSeenById, activeId } = useAgentStatus.getState()
+    const { byId, lastSeenById, lastUserInputById, activeId } = useAgentStatus.getState()
     const projId = useProjects.getState().activeProjectId
+    const originFilter = useViewMode.getState().laneOriginByProject[projId] ?? 'all'
     const ext = useExternalBoard.getState()
     const laneStatus = ext.project === projId ? ext.laneStatus : undefined
     const tasks = ext.project === projId ? ext.tasks : undefined
-    const { orderedIds } = buildAttentionGroups(termNodes, byId, lastSeenById, laneStatus, tasks)
+    const { orderedIds } = buildAttentionGroups(
+      termNodes,
+      byId,
+      lastSeenById,
+      laneStatus,
+      tasks,
+      originFilter,
+      lastUserInputById
+    )
     const selectedId = nodesRef.current.find((n) => n.selected)?.id
     const currentId = selectedId ?? activeId ?? lastAttentionJumpRef.current
     const nextId = nextAttentionNodeId(orderedIds, currentId)

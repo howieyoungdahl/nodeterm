@@ -26,6 +26,10 @@ export interface LaneStatusRow {
   parentNodeId?: string
   /** The recorder's own verdict that this lane waits on a person. Absent in older files. */
   needs_person?: boolean
+  /** True when the lane recorder shows this card was opened by another lane or card. */
+  agent_opened?: boolean
+  /** True when the lane recorder proved the latest turn's prompt was typed by a person. */
+  person_prompt?: boolean
   unseen?: boolean
   unseen_pinned?: boolean
   seen_at?: string

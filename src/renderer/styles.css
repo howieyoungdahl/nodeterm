@@ -8909,7 +8909,7 @@ button.group-node__setup:disabled {
 @media (max-width: 760px) {
   .kanban-header--lanes { padding: 44px 12px 8px; }
 }
-.kanban-board-view {
+.kanban-board-view, .kanban-origin-view {
   display: inline-flex;
   gap: 2px;
   padding: 2px;
@@ -8917,7 +8917,7 @@ button.group-node__setup:disabled {
   border-radius: 6px;
   white-space: nowrap;
 }
-.kanban-board-view > button, .kanban-header__new-group {
+.kanban-board-view > button, .kanban-origin-view > button, .kanban-header__new-group {
   padding: 4px 8px;
   border: 0;
   border-radius: 4px;
@@ -8927,6 +8927,7 @@ button.group-node__setup:disabled {
   cursor: pointer;
 }
 .kanban-board-view > button[aria-pressed='true'], .kanban-board-view > button:hover,
+.kanban-origin-view > button[aria-pressed='true'], .kanban-origin-view > button:hover,
 .kanban-header__new-group:hover {
   background: rgba(var(--tint-rgb), 0.12);
   color: var(--text-strong);
@@ -12884,4 +12885,57 @@ body.focus-mode .dock:hover {
 
 .attention-rail__resort:hover {
   border-color: var(--neon-unread);
+}
+
+.attention-rail__origin {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.02);
+}
+
+.attention-rail__origin > button {
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.attention-rail__origin > button:hover {
+  color: var(--text-strong);
+}
+
+.attention-rail__origin > button[aria-pressed='true'] {
+  background: var(--panel-header);
+  border-color: var(--border);
+  color: var(--text-strong);
+}
+
+.attention-rail__empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.attention-rail__empty > button {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-deep);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
 }

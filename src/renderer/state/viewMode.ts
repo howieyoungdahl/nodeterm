@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { readLocal, writeLocal } from '../lib/localStore'
+import { LANE_ORIGIN_FILTERS, type LaneOriginFilter } from '../lib/laneOrigin'
 
 // Which view each project shows (canvas or kanban) — PERSONAL, per machine: persisted in
 // localStorage, deliberately never in the git-shared .nodeterm/project.json (spec rule).
@@ -12,6 +13,7 @@ export const PROJECT_VIEW_KEY = 'nodeterm.projectView'
 
 export const PROJECT_KANBAN_SORT_KEY = 'nodeterm.projectKanbanSort'
 const PROJECT_KANBAN_COLUMNS_KEY = 'nodeterm.projectKanbanColumns'
+const PROJECT_LANE_ORIGIN_KEY = 'nodeterm.projectLaneOrigin'
 const COLUMN_MODES = ['workflow', 'stage', 'canvas', 'lanes'] as const
 export type KanbanColumns = typeof COLUMN_MODES[number]
 export type KanbanSort = 'manual' | 'priority'
@@ -54,6 +56,8 @@ interface ViewModeState {
   setKanbanColumns(projectId: string, mode: KanbanColumns): void
   kanbanSortByProject: Record<string, KanbanSort>
   setKanbanSort(projectId: string, mode: KanbanSort): void
+  laneOriginByProject: Record<string, LaneOriginFilter>
+  setLaneOrigin(projectId: string, filter: LaneOriginFilter): void
   viewByProject: Record<string, ProjectView>
   /** The fallback view for projects with no explicit entry (Settings → Default view). */
   defaultView: ProjectView
@@ -92,6 +96,13 @@ export const useViewMode = create<ViewModeState>((set) => ({
     const next = { ...s.kanbanSortByProject, [projectId]: mode }
     try { writeLocal(PROJECT_KANBAN_SORT_KEY, JSON.stringify(next)) } catch { /* Personal preference only. */ }
     return { kanbanSortByProject: next }
+  }),
+  laneOriginByProject: parseOptions(readLocal(PROJECT_LANE_ORIGIN_KEY), LANE_ORIGIN_FILTERS),
+  setLaneOrigin: (projectId, filter) => set(s => {
+    if (!LANE_ORIGIN_FILTERS.includes(filter)) return s
+    const next = { ...s.laneOriginByProject, [projectId]: filter }
+    try { writeLocal(PROJECT_LANE_ORIGIN_KEY, JSON.stringify(next)) } catch { /* Personal preference only. */ }
+    return { laneOriginByProject: next }
   }),
   viewByProject: parseViewMap(readLocal(PROJECT_VIEW_KEY)),
   defaultView: 'canvas',

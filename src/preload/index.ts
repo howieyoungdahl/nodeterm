@@ -753,6 +753,9 @@ const api: NodeTerminalApi = {
   markNodeUnread: (nodeId) => {
     void ipcRenderer.invoke(IPC.agentMarkUnread, nodeId)
   },
+  recordNodeUserInput: (nodeId) => {
+    void ipcRenderer.invoke(IPC.agentRecordUserInput, nodeId)
+  },
   onUnreadClear: (listener) => {
     const handler = (_e: unknown, nodeId: string) => listener(nodeId)
     ipcRenderer.on(IPC.agentUnreadClear, handler)

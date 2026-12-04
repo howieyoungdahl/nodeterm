@@ -7,6 +7,7 @@ import { nextAttentionNodeId } from '../lib/attentionRail'
 import { useAgentStatus } from '../state/agentStatus'
 import { useExternalBoard } from '../state/externalTaskBoard'
 import { useProjects } from '../state/projects'
+import { useViewMode } from '../state/viewMode'
 import { matchesShortcut } from '@shared/shortcut'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -23,7 +24,8 @@ describe('AttentionRail', () => {
     document.body.append(host)
     root = createRoot(host)
     useProjects.setState({ activeProjectId: PROJECT_ID })
-    useAgentStatus.setState({ byId: {}, lastSeenById: {} })
+    useViewMode.setState({ laneOriginByProject: {} })
+    useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
     useExternalBoard.setState({
       project: PROJECT_ID,
       available: true,
@@ -36,7 +38,8 @@ describe('AttentionRail', () => {
   afterEach(() => {
     act(() => root.render(null))
     host.remove()
-    useAgentStatus.setState({ byId: {}, lastSeenById: {} })
+    useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+    useViewMode.setState({ laneOriginByProject: {} })
   })
 
   it('stays hidden when there are no attention items', () => {
@@ -197,5 +200,74 @@ describe('AttentionRail', () => {
     // Linux/Windows Alt+N and macOS Option+N dead-key fallback (code: 'KeyN').
     expect(matchesShortcut({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, key: 'n' }, 'Alt+N', false)).toBe(true)
     expect(matchesShortcut({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, key: 'Dead', code: 'KeyN' }, 'Alt+N', true)).toBe(true)
+  })
+
+  it('filters Needs you and Unread replies by card origin and shows an empty-state reset when the active origin has 0 items', () => {
+    const nodes = [
+      { id: 'manual-unread', title: 'Manual lane' },
+      { id: 'agent-ask', title: 'Agent worker', agentCreated: true }
+    ]
+    act(() => {
+      useAgentStatus.setState({
+        byId: {
+          'manual-unread': { state: 'done', unread: true, stateAt: NOW - 60_000, lastEventAt: NOW - 60_000 },
+          'agent-ask': { state: 'blocked', unread: false, reason: 'Approve command', stateAt: NOW - 30_000, lastEventAt: NOW - 30_000 }
+        },
+        lastSeenById: {},
+        lastUserInputById: {}
+      })
+      root.render(
+        <AttentionRail
+          nodes={nodes}
+          onFocusNode={vi.fn()}
+          onJumpNext={vi.fn()}
+          now={NOW}
+        />
+      )
+    })
+
+    const pickOrigin = (label: string) => act(() => {
+      const btn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Attention card origin"] button')]
+        .find((b) => b.textContent === label)!
+      btn.click()
+    })
+    const visibleIds = () => [...host.querySelectorAll('.attention-rail__item')].map((el) => el.getAttribute('data-node-id'))
+
+    expect(visibleIds()).toEqual(['agent-ask', 'manual-unread'])
+
+    pickOrigin('Typed')
+    expect(visibleIds()).toEqual(['manual-unread'])
+
+    pickOrigin('Agents')
+    expect(visibleIds()).toEqual(['agent-ask'])
+
+    // Remove the agent ask so Agents has 0 items while Typed still has 1: rail stays visible with Show all.
+    act(() => {
+      useAgentStatus.setState({
+        byId: {
+          'manual-unread': { state: 'done', unread: true, stateAt: NOW - 60_000, lastEventAt: NOW - 60_000 }
+        },
+        lastSeenById: {},
+        lastUserInputById: {}
+      })
+    })
+    expect(visibleIds()).toEqual([])
+    expect(host.querySelector('.attention-rail__empty')?.textContent).toContain('No agent-started items (1 in Typed)')
+
+    // Minimizing while filtered empty keeps a pill so the user can expand and switch back.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.attention-rail__toggle')!.click()
+    })
+    expect(host.querySelector('.attention-rail__pill')?.textContent).toContain('Agents · 0')
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.attention-rail__pill')!.click()
+    })
+
+    // Show all restores all items.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.attention-rail__empty button')!.click()
+    })
+    expect(visibleIds()).toEqual(['manual-unread'])
+    expect(useViewMode.getState().laneOriginByProject[PROJECT_ID]).toBe('all')
   })
 })

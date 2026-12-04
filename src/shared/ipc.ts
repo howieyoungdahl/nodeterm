@@ -159,6 +159,9 @@ export const IPC = {
   /** Renderer → main/server: the user explicitly marked a node Keep unread. Clears `lastSeenAt`
    *  in the mirror so the unread state persists across reloads and lane syncs. Arg: `nodeId: string`. */
   agentMarkUnread: 'agent:mark-unread',
+  /** Renderer → main/server: the user typed genuine keyboard input into this node's terminal.
+   *  Persists `lastUserInputAt` in the mirror so "Typed by me" filtering survives reloads/restarts. */
+  agentRecordUserInput: 'agent:record-user-input',
   /** main/server → renderer: drop the unread flag for a node because the phone READ its finished
    *  session (a `~/.nodeterm/acks/<nodeId>.seen` the host swept). Arg: `nodeId: string`. The
    *  renderer clears unread WITHOUT re-acking (external clear — see agentStatus.clearUnread's

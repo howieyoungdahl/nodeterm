@@ -2,6 +2,7 @@ import type { ExternalTask, LaneStatus, LaneStatusRow } from '@shared/external-t
 import type { AgentNodeStatus } from '../state/agentStatus'
 import { taskDisplayTitle } from '../state/externalTaskBoard'
 import { laneCardSummary } from './laneBoardColumns'
+import { classifyLaneOrigin, matchesLaneOrigin, type LaneOriginFilter } from './laneOrigin'
 import { isNodeUnread, parseIsoMs } from './unseenStatus'
 
 export const WARM_UNSEEN_AGE_MS = 15 * 60_000
@@ -10,6 +11,8 @@ export interface AttentionNodeInput {
   id: string
   title: string
   titleAuto?: boolean
+  agentCreated?: boolean
+  parentNodeId?: string
 }
 
 export interface AttentionItem {
@@ -77,7 +80,9 @@ export function buildAttentionGroups(
   statusById: Readonly<Record<string, AgentNodeStatus>>,
   lastSeenById: Readonly<Record<string, number>>,
   laneStatus?: LaneStatus,
-  tasks?: ReadonlyMap<string, ExternalTask>
+  tasks?: ReadonlyMap<string, ExternalTask>,
+  originFilter: LaneOriginFilter = 'all',
+  lastUserInputById?: Readonly<Record<string, number>>
 ): AttentionGroups {
   const laneRows = new Map(laneStatus?.rows.map((row) => [row.node, row]))
   const collectedAt = laneStatus?.collected_at
@@ -87,8 +92,14 @@ export function buildAttentionGroups(
   for (const node of nodes) {
     const status = statusById[node.id]
     const row = laneRows.get(node.id)
+    if (originFilter !== 'all') {
+      const origin = classifyLaneOrigin(node, row, lastUserInputById?.[node.id])
+      if (!matchesLaneOrigin(origin, originFilter)) continue
+    }
     const title = taskDisplayTitle(node.title, node.titleAuto, tasks?.get(node.id)) || 'Terminal'
-    const isWorking = status?.state === 'working'
+    const isWorking =
+      status?.state === 'working' ||
+      (status?.antigravity?.active && status.antigravity.turn === 'working')
     const isNeedsYou =
       status?.state === 'blocked' ||
       status?.state === 'waiting' ||

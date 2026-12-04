@@ -697,6 +697,7 @@ export function buildAgentApi(
   | 'answerPermission'
   | 'ackDone'
   | 'markNodeUnread'
+  | 'recordNodeUserInput'
 > {
   return {
     onAgentStatus: (listener) => client.subscribe(IPC.agentStatus, listener as Listener),
@@ -733,6 +734,9 @@ export function buildAgentApi(
     },
     markNodeUnread: (nodeId) => {
       void client.request(IPC.agentMarkUnread, nodeId)
+    },
+    recordNodeUserInput: (nodeId) => {
+      void client.request(IPC.agentRecordUserInput, nodeId)
     }
   }
 }

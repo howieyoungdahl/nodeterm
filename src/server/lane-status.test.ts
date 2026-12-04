@@ -62,7 +62,7 @@ describe('lane status file', () => {
     const nodes = new Set(['term-parent', 'term-child', 'term-unlinked', 'term-self', 'term-first', 'term-second', 'term-ambiguous'])
     const result = await readLaneStatus(file, nodes)
     expect(result?.rows.filter(row => row.parentNodeId)).toEqual([
-      { node: 'term-child', state: 'waiting', parentNodeId: 'term-parent' }
+      { node: 'term-child', state: 'waiting', parentNodeId: 'term-parent', agent_opened: true }
     ])
     expect(result?.rows.some(row => Object.hasOwn(row, 'lane') || Object.hasOwn(row, 'parent'))).toBe(false)
   })
@@ -163,5 +163,29 @@ describe('lane status file', () => {
         }
       ]
     })
+  })
+
+  it('forwards agent_opened and person_prompt booleans without leaking opener identifiers', async () => {
+    await writeFile(file, JSON.stringify({
+      schema: 1,
+      collected_at,
+      rows: [
+        { node: 'term-manual', state: 'idle', person_prompt: true },
+        { node: 'term-worker', state: 'working', opened_by: 'orchestrator-pane', person_prompt: false },
+        { node: 'term-child', state: 'done', parent: 'external-director', person_prompt: true },
+        { node: 'term-blank-opener', state: 'idle', opened_by: '   ', parent: '' }
+      ]
+    }))
+    const result = await readLaneStatus(file, new Set(['term-manual', 'term-worker', 'term-child', 'term-blank-opener']))
+    expect(result).toEqual({
+      collected_at,
+      rows: [
+        { node: 'term-manual', state: 'idle', person_prompt: true },
+        { node: 'term-worker', state: 'working', person_prompt: false, agent_opened: true },
+        { node: 'term-child', state: 'done', person_prompt: true, agent_opened: true },
+        { node: 'term-blank-opener', state: 'idle' }
+      ]
+    })
+    expect(result?.rows.some(row => Object.hasOwn(row, 'opened_by') || Object.hasOwn(row, 'parent'))).toBe(false)
   })
 })

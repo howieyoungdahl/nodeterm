@@ -53,6 +53,7 @@ export function toKanbanSession(n: CanvasNode): KanbanSession | null {
     kind: 'terminal',
     organization: n.data.organization,
     parentNodeId: n.data.parentNodeId,
+    agentCreated: Boolean(n.data.assistantCreation || n.data.role === 'worker' || (n.data.role as string | undefined) === 'director'),
     taskPlanning: n.data.taskPlanning,
     pinned: n.data.pinned,
     manualPlacement: n.data.manualPlacement,

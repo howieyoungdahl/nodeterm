@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { useAgentStatus } from '../state/agentStatus'
 import { useExternalBoard } from '../state/externalTaskBoard'
 import { useProjects } from '../state/projects'
+import { useViewMode } from '../state/viewMode'
 import {
   buildAttentionGroups,
   formatCompactAge,
@@ -32,7 +33,10 @@ export const AttentionRail = memo(function AttentionRail({
 }: AttentionRailProps) {
   const statusById = useAgentStatus((s) => s.byId)
   const lastSeenById = useAgentStatus((s) => s.lastSeenById)
+  const lastUserInputById = useAgentStatus((s) => s.lastUserInputById)
   const activeProjectId = useProjects((s) => s.activeProjectId)
+  const originFilter = useViewMode((s) => s.laneOriginByProject[activeProjectId] ?? 'all')
+  const setLaneOrigin = useViewMode((s) => s.setLaneOrigin)
   const laneStatus = useExternalBoard((s) =>
     s.project === activeProjectId ? s.laneStatus : undefined
   )
@@ -45,19 +49,26 @@ export const AttentionRail = memo(function AttentionRail({
   const [tickNow, setTickNow] = useState(() => controlledNow ?? Date.now())
   const now = controlledNow ?? tickNow
 
+  const allGroups = useMemo(
+    () => buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, 'all', lastUserInputById),
+    [nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById]
+  )
   const groups = useMemo(
-    () => buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks),
-    [nodes, statusById, lastSeenById, laneStatus, tasks]
+    () =>
+      originFilter === 'all'
+        ? allGroups
+        : buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, originFilter, lastUserInputById),
+    [originFilter, allGroups, nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById]
   )
   const stabilizedUnread = useMemo(() => {
-    const scope = `${activeProjectId}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}`
+    const scope = `${activeProjectId}\0${originFilter}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}`
     const prevPinned = pinnedScopeRef.current === scope ? pinnedUnreadRef.current : EMPTY_PINNED_ATTENTION
     const needsYouIds = new Set(groups.needsYou.map((item) => item.nodeId))
     const nodeById = new Map(nodes.map((n) => [n.id, n]))
     const laneRows = new Map(laneStatus?.rows.map((r) => [r.node, r]))
     const result = stabilizeAttentionUnread(groups.unread, prevPinned, needsYouIds, nodeById, statusById, laneRows)
     return { ...result, scope }
-  }, [activeProjectId, sortRev, laneStatus, groups, nodes, statusById])
+  }, [activeProjectId, originFilter, sortRev, laneStatus, groups, nodes, statusById])
 
   useLayoutEffect(() => {
     pinnedScopeRef.current = stabilizedUnread.scope
@@ -66,8 +77,10 @@ export const AttentionRail = memo(function AttentionRail({
 
   const unreadItems = stabilizedUnread.items
   const heldReadCount = stabilizedUnread.heldReadCount
+  const allLiveTotal = allGroups.needsYou.length + allGroups.unread.length
   const liveTotal = groups.needsYou.length + groups.unread.length
   const visibleTotal = groups.needsYou.length + unreadItems.length
+  const hiddenByOriginCount = originFilter !== 'all' ? Math.max(0, allLiveTotal - liveTotal) : 0
 
   useEffect(() => {
     if (controlledNow !== undefined || visibleTotal === 0 || collapsed) return
@@ -76,13 +89,16 @@ export const AttentionRail = memo(function AttentionRail({
     return () => window.clearInterval(timer)
   }, [controlledNow, visibleTotal, collapsed])
 
-  if (visibleTotal === 0) return null
+  if (visibleTotal === 0 && hiddenByOriginCount === 0) return null
 
   const hasNeedsYou = groups.needsYou.length > 0
   const hasUnread = groups.unread.length > 0
 
   if (collapsed) {
-    if (liveTotal === 0) return null
+    if (liveTotal === 0 && hiddenByOriginCount === 0) return null
+    const pillLabel = liveTotal > 0
+      ? `Attention · ${liveTotal}`
+      : `${originFilter === 'typed' ? 'Typed' : 'Agents'} · 0`
     return (
       <div className="attention-rail attention-rail--collapsed" data-canvas-chrome>
         <button
@@ -92,11 +108,15 @@ export const AttentionRail = memo(function AttentionRail({
           }`}
           aria-expanded={false}
           aria-label={`Open attention rail (${liveTotal} items)`}
-          title={`Attention (${liveTotal}). Press ${shortcutHint} to jump to next`}
+          title={
+            liveTotal > 0
+              ? `Attention (${liveTotal}). Press ${shortcutHint} to jump to next`
+              : `${hiddenByOriginCount} hidden by ${originFilter === 'typed' ? 'Typed' : 'Agents'} filter. Click to expand`
+          }
           onClick={() => setCollapsed(false)}
         >
           <span className="attention-rail__pill-dot" aria-hidden="true" />
-          <span>Attention · {liveTotal}</span>
+          <span>{pillLabel}</span>
         </button>
       </div>
     )
@@ -208,7 +228,43 @@ export const AttentionRail = memo(function AttentionRail({
           </button>
         </div>
       </div>
+      <div className="attention-rail__origin" role="group" aria-label="Attention card origin">
+        <button
+          type="button"
+          aria-pressed={originFilter === 'all'}
+          onClick={() => setLaneOrigin(activeProjectId, 'all')}
+        >
+          All
+        </button>
+        <button
+          type="button"
+          aria-pressed={originFilter === 'typed'}
+          title="Cards you opened or typed into"
+          onClick={() => setLaneOrigin(activeProjectId, 'typed')}
+        >
+          Typed
+        </button>
+        <button
+          type="button"
+          aria-pressed={originFilter === 'agent'}
+          title="Cards started by other models, agents, or automation"
+          onClick={() => setLaneOrigin(activeProjectId, 'agent')}
+        >
+          Agents
+        </button>
+      </div>
       <div className="attention-rail__body">
+        {visibleTotal === 0 && hiddenByOriginCount > 0 && (
+          <div className="attention-rail__empty">
+            <span>
+              No {originFilter === 'typed' ? 'typed-by-me' : 'agent-started'} items ({hiddenByOriginCount} in{' '}
+              {originFilter === 'typed' ? 'Agents' : 'Typed'})
+            </span>
+            <button type="button" onClick={() => setLaneOrigin(activeProjectId, 'all')}>
+              Show all
+            </button>
+          </div>
+        )}
         {groups.needsYou.length > 0 && (
           <section className="attention-rail__section" aria-label="Needs you">
             <div className="attention-rail__section-head attention-rail__section-head--needs-you">
