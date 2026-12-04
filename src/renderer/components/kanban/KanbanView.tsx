@@ -23,6 +23,7 @@ import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
 import { taskBoardMatrix } from '../../lib/taskBoardColumns'
 import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane, type LiveLane } from '../../lib/laneBoardColumns'
+import { effectiveLaneRow, isLaneRowUnseen } from '../../lib/unseenStatus'
 import { statusViewFor } from '../../lib/nodeStatusView'
 import type { ExternalTask } from '@shared/external-task-board'
 import { parseTaskPlanning, TASK_CATEGORIES, type TaskCategory } from '@shared/task-planning'
@@ -181,7 +182,23 @@ export const KanbanView = memo(function KanbanView({
   const feedAvailable = useExternalBoard(s => s.project === projectId && s.available)
   const laneStatus = useExternalBoard(s => s.project === projectId ? s.laneStatus : undefined)
   const laneStatusConfigured = useExternalBoard(s => s.project === projectId && s.laneStatusConfigured)
-  const laneRows = useMemo(() => new Map(laneStatus?.rows.map(row => [row.node, row])), [laneStatus])
+  const lastSeenById = useAgentStatus(s => s.lastSeenById)
+  const laneRows = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof laneStatus>['rows'][number]>()
+    for (const row of laneStatus?.rows ?? []) {
+      const reconciled = effectiveLaneRow(row, lastSeenById[row.node], laneStatus?.collected_at)
+      if (reconciled) map.set(row.node, reconciled)
+    }
+    return map
+  }, [laneStatus, lastSeenById])
+  const unreadNodeIds = useAgentStatus(useShallow((s): string[] => {
+    const ids: string[] = []
+    for (const session of sessions) {
+      if (s.byId[session.id]?.unread) ids.push(session.id)
+    }
+    return ids
+  }))
+  const unreadIds = useMemo(() => new Set(unreadNodeIds), [unreadNodeIds])
   const backgroundIds = useExternalBoard(s => s.project === projectId ? s.backgroundNodeIds : NO_BACKGROUND)
   const featured = useExternalBoard(s => s.project === projectId ? s.featuredSession : undefined)
   const externalTasks = useExternalBoard(s => s.project === projectId ? s.tasks : NO_TASKS)
@@ -533,7 +550,7 @@ export const KanbanView = memo(function KanbanView({
           (cardMeta(board, id)?.category ?? parseTaskPlanning(card.taskPlanning)?.category ?? 'needs-classification') === categoryFilter
           ? [card] : []
       })
-      const placed = laneBoardColumns(own, laneRows, liveLanes)
+      const placed = laneBoardColumns(own, laneRows, liveLanes, unreadIds)
       return { matrix: null, lanes: placed.columns, noReason: placed.noReason,
         ungrouped: NO_CARDS, byColumn: new Map<string, KanbanSession[]>() }
     }
@@ -543,7 +560,7 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, modelFilter, laneModels])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels])
 
   // Stable column/card plumbing — every handler the memoized columns receive is identity-stable
   // across renders (the column binds its own id; cards bind theirs).
@@ -642,6 +659,7 @@ export const KanbanView = memo(function KanbanView({
         laneSummary={!laneMode ? undefined : laneRows.has(s.id) ? laneCardSummary(laneRows.get(s.id))
           : Object.hasOwn(liveLanes, s.id) ? LIVE_LANE_SUMMARY : undefined}
         laneModel={laneModels.labels.get(s.id)}
+        laneUnseen={isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
@@ -913,8 +931,13 @@ export const KanbanView = memo(function KanbanView({
               onOpenTerminal={setModalNodeId} onOpenCanvas={onOpenNode} />
           ) : columnCards.lanes ? <div className="kanban-board__columns kanban-board__columns--lanes">
             {columnCards.lanes.map(column => (
-              <section className="kanban-col" aria-label={column.title} key={column.id}>
+              <section
+                className={`kanban-col${column.id === 'unseen-replies' ? ' kanban-col--unseen-replies' : ''}`}
+                aria-label={column.title}
+                key={column.id}
+              >
                 <div className="kanban-col__header">
+                  {column.id === 'unseen-replies' && <span className="lane-light lane-light--unseen-replies" aria-hidden />}
                   <h2 className="kanban-col__title">{column.title}</h2>
                   <span className="kanban-col__count">{column.cards.length}</span>
                   {column.id === 'idle' && !!columnCards.noReason &&

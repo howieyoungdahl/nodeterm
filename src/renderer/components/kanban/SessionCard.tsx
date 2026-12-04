@@ -36,6 +36,7 @@ interface SessionCardProps {
   onLinkDrop?: (target: string) => void
   laneSummary?: string
   laneModel?: string
+  laneUnseen?: boolean
   priorityNow?: number
   supportingSessions?: KanbanSession[]
   urgentSupportingCount?: number
@@ -58,7 +59,7 @@ interface SessionCardProps {
 }
 
 export const SessionCard = memo(function SessionCard({
-  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
+  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
   workspaceSessionId = 'local', parent, childIds, indented, onOpenParent, supportingSessions = [], urgentSupportingCount = 0, supportsExpanded = false, onToggleSupport
 }: SessionCardProps) {
   // THIS card's agent status, subscribed per card rather than threaded down from the board.
@@ -107,12 +108,17 @@ export const SessionCard = memo(function SessionCard({
   const priority = externalBoard ? undefined : effectivePriority(meta, session.taskPlanning, priorityNow)
   // The account chip counts as detail in its own right: a card whose only thing to say is "this
   // one is on the other Claude login" is exactly the card that must say it.
+  const isUnread =
+    (laneUnseen || !!status?.unread) &&
+    status?.state !== 'working' &&
+    status?.state !== 'waiting' &&
+    status?.state !== 'blocked'
   const meterSessionId = hookMeterSessionId(status)
   const hasDetail =
     !!meterSessionId || !!sessionLabel || !!accountChip || stickyPreview.includes('\n')
   return (
     <div
-      className={`kanban-card kanban-card--session${dragging ? ' kanban-card--dragging' : ''}${
+      className={`kanban-card kanban-card--session${isUnread ? ' kanban-card--unread' : ''}${dragging ? ' kanban-card--dragging' : ''}${
         dropSide ? ` kanban-card--drop-${dropSide}` : ''
       }`}
       style={indented ? { marginInlineStart: 12 } : undefined}
@@ -172,7 +178,24 @@ export const SessionCard = memo(function SessionCard({
         }}>{titleFor(session)}</button>
         {session.kind === 'sticky' && <span className="kanban-card__kind">note</span>}
         {session.kind === 'browser' && <span className="kanban-card__kind">web</span>}
-        {status?.unread && <span className="kanban-card__unread" title="Unread" />}
+        {isUnread && (
+          <span className="kanban-card__unread-group">
+            <span className="kanban-card__unread" title="Unread reply">UNREAD</span>
+            <button
+              type="button"
+              className="kanban-card__mark-seen"
+              title="Mark seen"
+              aria-label={`Mark ${titleFor(session)} seen`}
+              draggable={false}
+              onClick={(e) => {
+                e.stopPropagation()
+                useAgentStatus.getState().clearUnread(session.id)
+              }}
+            >
+              ✓
+            </button>
+          </span>
+        )}
       </div>
       {session.kind === 'terminal' && <div className="kanban-card__metarow">
         {externalBoard && linkedTask && <a className="kanban-card__task" href={taskBoardHref(externalBoard, linkedTask.task)}

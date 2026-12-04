@@ -244,6 +244,8 @@ export interface StateEvidence {
 
 export interface AgentStatusStore {
   byId: Record<string, AgentNodeStatus>
+  /** When each node was last read or acknowledged locally or in the mirror (ms epoch). */
+  lastSeenById: Record<string, number>
   /** The terminal node the user is currently focused in (for unread decisions). */
   activeId: string | null
   setActive(id: string, active: boolean): void
@@ -477,6 +479,7 @@ export function createAgentStatusSession(
 
   const store = create<AgentStatusStore>((set) => ({
     byId: load(),
+    lastSeenById: {},
     activeId: null,
 
     setActive: (id, active) =>
@@ -708,7 +711,16 @@ export function createAgentStatusSession(
         // stale or already live must return the SAME byId, or a bootstrap seed would re-render
         // every node header for nothing (and seeding twice would never settle).
         let byId: Record<string, AgentNodeStatus> | null = null
+        let lastSeenById: Record<string, number> | null = null
         for (const [id, entry] of Object.entries(snapshot?.nodes ?? {})) {
+          if (
+            typeof entry?.lastSeenAt === 'number' &&
+            Number.isFinite(entry.lastSeenAt) &&
+            (s.lastSeenById[id] ?? 0) < entry.lastSeenAt
+          ) {
+            lastSeenById = lastSeenById ?? { ...s.lastSeenById }
+            lastSeenById[id] = entry.lastSeenAt
+          }
           // A missing state is UNKNOWN unless a session start established idle. Older settled
           // states remain useful and display their age; only stale working is skipped.
           if (!entry?.state && entry?.idleSince === undefined && entry?.endedAt === undefined) continue
@@ -754,7 +766,11 @@ export function createAgentStatusSession(
         // No save(): `state` and its clocks stay transient (see the module docblock). The seed's
         // source — the mirror — is what survives a restart; a copy on disk here would be a second,
         // staler one.
-        return byId ? { byId } : s
+        if (!byId && !lastSeenById) return s
+        return {
+          ...(byId ? { byId } : {}),
+          ...(lastSeenById ? { lastSeenById } : {})
+        }
       }),
 
     setSessionPhase: (id, phase, agentId, opts) => {
@@ -860,29 +876,23 @@ export function createAgentStatusSession(
     clearUnread: (id, opts) =>
       set((s) => {
         const prev = s.byId[id]
-        if (!prev) return s
-        // Cross-surface ACK: opening a session marks its finish read EVERYWHERE — the notch
-        // capsule's green blob, the paired phone's lingering DONE Live Activity, and its Inbox
-        // Finished card (all via the core mirror's `ackDone`). This is READ state only: the live
-        // workflow state remains `done` until a genuine new turn begins.
-        //
-        // Deliberately gated on NOTHING but the external flag:
-        //  - not on the unread flag, because a session you were LOOKING at when it finished never
-        //    got marked unread (the `watching` gate in Canvas), so opening it is the only local
-        //    read signal there will ever be;
-        //  - not on the node's current state, because a node whose PREVIOUS turn finished while a
-        //    new one is already running left the phone showing a Finished card for a result the
-        //    user had open on screen.
-        // `ackDone` is a no-op when the node has no unresolved done event, and it only ever
-        // resolves `done` events — a live approval/question card is untouched.
-        //
-        // SUPPRESSED for an `external` clear — one the host drove FROM a phone read-ack it swept
-        // (`agent:unread-clear`): re-acking would loop host→renderer→ackDone straight back.
+        const now = Date.now()
+        // Cross-surface ACK: reading a session marks its finish read everywhere and records
+        // `lastSeenAt` in the mirror even for non-hook nodes that have no `byId` entry yet.
+        // SUPPRESSED for an `external` clear so host->renderer->ackDone cannot loop.
         if (!opts?.external) ackDone?.(id)
-        if (!prev.unread) return s
+        const nextSeenAt = Math.max(s.lastSeenById[id] ?? 0, now)
+        const seenChanged = s.lastSeenById[id] !== nextSeenAt
+        if (!prev || !prev.unread) {
+          if (!seenChanged) return s
+          return { lastSeenById: { ...s.lastSeenById, [id]: nextSeenAt } }
+        }
         const byId = { ...s.byId, [id]: { ...prev, unread: false } }
         save(byId)
-        return { byId }
+        return {
+          byId,
+          ...(seenChanged ? { lastSeenById: { ...s.lastSeenById, [id]: nextSeenAt } } : {})
+        }
       }),
 
     setLoop: (id, active, kind = 'loop', opts) =>
@@ -933,11 +943,22 @@ export function createAgentStatusSession(
 
     remove: (id) =>
       set((s) => {
-        if (!(id in s.byId)) return s
-        const byId = { ...s.byId }
-        delete byId[id]
-        save(byId)
-        return { byId }
+        const hasStatus = id in s.byId
+        const hasSeen = id in s.lastSeenById
+        if (!hasStatus && !hasSeen) return s
+        const patch: Partial<AgentStatusStore> = {}
+        if (hasStatus) {
+          const byId = { ...s.byId }
+          delete byId[id]
+          save(byId)
+          patch.byId = byId
+        }
+        if (hasSeen) {
+          const lastSeenById = { ...s.lastSeenById }
+          delete lastSeenById[id]
+          patch.lastSeenById = lastSeenById
+        }
+        return patch
       })
   }))
 

@@ -47,6 +47,13 @@
   --warn: #ff9f0a;
   --caution: #ffd60a;
   --success: #32d74b;
+  /* Electric neon blue unread flagging shared across terminal cards, Lanes cards, sidebar, minimap and Attention Rail. */
+  --neon-unread: #00d4ff;
+  --neon-unread-text: #5ce8ff;
+  --neon-unread-bg: rgba(0, 212, 255, 0.16);
+  --neon-unread-border: rgba(0, 212, 255, 0.65);
+  --neon-unread-glow: rgba(0, 212, 255, 0.45);
+  --neon-unread-halo: rgba(0, 212, 255, 0.28);
 
   /* THE CANVAS. Deliberately blacker than `--bg` in dark — the nodes are the content and the
      field behind them recedes. In light it has to go the other way, off-white and slightly
@@ -162,6 +169,12 @@
   --warn: #a85c00;
   --caution: #806100;
   --success: #1f7a38;
+  --neon-unread: #0099cc;
+  --neon-unread-text: #006d99;
+  --neon-unread-bg: rgba(0, 153, 204, 0.14);
+  --neon-unread-border: rgba(0, 153, 204, 0.65);
+  --neon-unread-glow: rgba(0, 153, 204, 0.35);
+  --neon-unread-halo: rgba(0, 153, 204, 0.22);
   /* Same story for the working clay: #d97757 is tuned for a dark field and measures 2.7:1 against
      these surfaces — under this palette's 4.3 floor, and it is rendered as TEXT (the badge count),
      not just a dot. Darkened at the same hue (15°) into the band the other status hues occupy,
@@ -1082,18 +1095,14 @@ body,
   border-color: var(--accent);
 }
 
-/* Unread (agent finished while unfocused): a blue glow around the whole node so it's
-   obvious at a glance, not just the small header badge. Pulses gently to draw the eye.
-   Selecting the node clears unread, so this never fights the selection ring.
-   The pulse animates OPACITY on a pseudo-element, never box-shadow: shadow animation forces
-   a repaint of every glowing node each frame, which adds up with several unread agents. The
-   pseudo lives on the React Flow wrapper (via :has) because .term-node is overflow:hidden
-   and would clip its own ::after. */
+/* Unread (agent finished while unfocused): electric neon blue border and outer halo so unread
+   terminals stand out immediately even when zoomed out across many panes.
+   The pulse animates OPACITY on a pseudo-element, never box-shadow. */
 .term-node.unread {
-  border-color: var(--accent);
+  border-color: var(--neon-unread);
   box-shadow:
-    0 0 0 1px rgba(10, 132, 255, 0.5),
-    0 0 16px 1px rgba(10, 132, 255, 0.35),
+    0 0 0 1px var(--neon-unread-border),
+    0 0 18px var(--neon-unread-halo),
     0 8px 28px rgba(0, 0, 0, calc(0.4 * var(--shadow-k)));
 }
 
@@ -1105,9 +1114,9 @@ body,
   pointer-events: none;
   z-index: -1;
   box-shadow:
-    0 0 0 1px rgba(10, 132, 255, 0.8),
-    0 0 26px 4px rgba(10, 132, 255, 0.6);
-  opacity: 0;
+    0 0 0 1px var(--neon-unread),
+    0 0 28px 4px var(--neon-unread-glow);
+  opacity: 0.15;
   animation: nt-unread-glow 2s ease-in-out infinite;
   will-change: opacity;
 }
@@ -1115,7 +1124,7 @@ body,
 @keyframes nt-unread-glow {
   0%,
   100% {
-    opacity: 0;
+    opacity: 0.15;
   }
   50% {
     opacity: 1;
@@ -1658,7 +1667,59 @@ button.card-role-chip {
 }
 
 .term-node__status--unread {
-  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--neon-unread-border);
+  border-radius: 999px;
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  box-shadow: 0 0 10px var(--neon-unread-halo);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.term-node__status--unread:hover {
+  border-color: var(--neon-unread);
+  box-shadow: 0 0 14px var(--neon-unread-glow);
+}
+
+.term-node__status--unread .term-node__status-dot {
+  background: var(--neon-unread);
+  box-shadow: 0 0 6px var(--neon-unread);
+}
+
+.term-node__unread-check {
+  font-size: 9px;
+  opacity: 0.85;
+}
+
+.term-node__keep-unread {
+  margin-left: 6px;
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 9.5px;
+  font-weight: 600;
+  opacity: 0.55;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.term-node__keep-unread:hover {
+  opacity: 1;
+  color: var(--neon-unread-text);
+  border-color: var(--neon-unread-border);
+  background: var(--neon-unread-bg);
 }
 
 /* ── The status badge (shared/node-status.ts) ────────────────────────────────────────────────────
@@ -6316,11 +6377,9 @@ button.group-node__setup:disabled {
   filter: drop-shadow(0 0 3px rgba(255, 69, 58, 0.9));
   animation: mm-pulse 1.8s ease-in-out infinite;
 }
-/* Unread = clay, the agent-hook colour (RUNNING badge, working glow). Its own keyframes: at
-   minimap scale a node is a few pixels tall, so opacity alone reads as a faint flicker — the
-   stroke THICKENS on the beat as well, which is what makes it findable on a busy map. */
+/* Unread = electric neon blue, matching the terminal card halo and Attention Rail. */
 .minimap .mm-unread {
-  filter: drop-shadow(0 0 4px rgba(217, 119, 87, 0.95));
+  filter: drop-shadow(0 0 4px var(--neon-unread-glow));
   animation: mm-pulse-unread 1.6s ease-in-out infinite;
 }
 @keyframes mm-pulse-unread {
@@ -7340,8 +7399,8 @@ button.group-node__setup:disabled {
    promotes to the pulsing check instead — see SessionRow). */
 .ss-dot--done { background: var(--success); }
 .ss-check { color: var(--success); margin-top: 2px; flex: 0 0 auto; line-height: 0; }
-/* Unread: the same check, accent-blue and pulsing until the user visits the node. */
-.ss-check--unread { color: var(--accent); animation: nt-pulse 1.1s ease-in-out infinite; }
+/* Unread: the same check, neon blue and pulsing until the user visits the node. */
+.ss-check--unread { color: var(--neon-unread); animation: nt-pulse 1.1s ease-in-out infinite; }
 .ss-check svg { width: 13px; height: 13px; }
 /* attention renders as a red bell (ss-bell) — "it's ringing for you". Gentle pulse,
    same cadence as the header badge dot. */
@@ -7358,7 +7417,7 @@ button.group-node__setup:disabled {
 .ss-row__titleline { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ss-mark { width: 9px; height: 9px; border-radius: 3px; flex: 0 0 auto; }
 .ss-title { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-title.is-unread { font-weight: 600; }
+.ss-title.is-unread { font-weight: 600; color: var(--neon-unread-text); }
 .ss-title-input { font-size: 12.5px; background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: 4px; padding: 1px 4px; }
 .ss-chip { font-size: 10px; color: var(--text); opacity: 0.7; background: var(--panel-header); border-radius: 4px; padding: 0 5px; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 0 auto; }
 .ss-loop { font-size: 9.5px; color: var(--caution); border: 1px solid rgba(255, 214, 10, 0.4); border-radius: 4px; padding: 0 4px; flex: 0 0 auto; }
@@ -7481,7 +7540,7 @@ button.group-node__setup:disabled {
 .ss-group__sig { display: inline-flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 700; flex: 0 0 auto; line-height: 0; }
 .ss-group__sig svg { width: 11px; height: 11px; }
 .ss-group__sig--attention { color: var(--danger); }
-.ss-group__sig--unread { color: var(--accent); }
+.ss-group__sig--unread { color: var(--neon-unread-text); }
 .ss-group__sig--working { color: var(--agent-working); }
 .ss-group__sig-spin {
   display: inline-block;
@@ -7557,9 +7616,9 @@ button.group-node__setup:disabled {
 .ss-status__icon--attention { width: auto; height: auto; border-radius: 0; color: var(--danger); display: inline-flex; }
 .ss-status__icon--attention svg { width: 11px; height: 11px; }
 .ss-status__icon--working { background: var(--accent); }
-/* Unread: the same accent-blue as the row's "new for you" check, ringed so the section header
+/* Unread: the same neon blue as the row's unread check, ringed so the section header
    reads as "these are the unlooked-at ones". */
-.ss-status__icon--unread { background: var(--accent); box-shadow: 0 0 0 2px rgba(var(--tint-rgb), 0.18); }
+.ss-status__icon--unread { background: var(--neon-unread); box-shadow: 0 0 0 2px var(--neon-unread-halo); }
 /* Idle: a settled, already-seen turn — a quiet filled success dot. */
 .ss-status__icon--idle { background: var(--success); opacity: 0.7; }
 .ss-status__icon--unknown { background: rgba(var(--tint-rgb), 0.25); }
@@ -9001,6 +9060,7 @@ button.group-node__setup:disabled {
 .lane-lights__node .lane-light { width: 14px; height: 14px; }
 .lane-light--working { background: var(--lane-map-working); box-shadow: 0 0 12px color-mix(in srgb, var(--lane-map-working) 50%, transparent); }
 .lane-light--needs-you { background: var(--caution); border-radius: 2px; transform: rotate(45deg) scale(0.82); }
+.lane-light--unseen-replies { background: var(--neon-unread); box-shadow: 0 0 12px var(--neon-unread-glow); }
 .lane-light--waiting { border: 2px solid var(--accent-text); }
 .lane-light--parked { border: 2px solid var(--lane-map-parked); border-radius: 2px; }
 .lane-light--your-turn { border: 2px solid var(--caution); }
@@ -9500,8 +9560,16 @@ button.group-node__setup:disabled {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.kanban-card--session .kanban-card__nodedot, .kanban-card--session .kanban-card__unread {
+.kanban-card--session .kanban-card__nodedot {
   margin-top: 5px;
+}
+.kanban-card--unread {
+  border-color: var(--neon-unread-border);
+  border-left: 3px solid var(--neon-unread);
+  box-shadow: 0 0 12px var(--neon-unread-halo);
+}
+.kanban-col--unseen-replies > .kanban-col__header {
+  border-bottom: 1px solid var(--neon-unread-border);
 }
 .kanban-badge {
   font-size: 9px;
@@ -9519,12 +9587,47 @@ button.group-node__setup:disabled {
   color: var(--muted);
   background: rgba(var(--tint-rgb), 0.08);
 }
-.kanban-card__unread {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
+.kanban-card__unread-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: 0 0 auto;
+  margin-left: auto;
+}
+.kanban-card__unread {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.3;
+  flex: 0 0 auto;
+}
+.kanban-card__mark-seen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.kanban-card__mark-seen:hover {
+  border-color: var(--neon-unread);
+  box-shadow: 0 0 8px var(--neon-unread-glow);
 }
 .kanban-col__dot--ungrouped {
   background: rgba(var(--tint-rgb), 0.25);
@@ -12333,4 +12436,319 @@ body.focus-mode .dock:hover {
   height: 6px;
   border-radius: 3px;
   background: rgba(var(--tint-rgb), 0.18);
+}
+
+/* ---- Floating Attention Rail (canvas right edge) ------------------------------------------- */
+.attention-rail {
+  position: absolute;
+  top: 64px;
+  right: 14px;
+  z-index: 12;
+  width: 284px;
+  max-height: calc(100% - 170px);
+  display: flex;
+  flex-direction: column;
+  background: rgba(var(--card-rgb), 0.95);
+  border: 1px solid var(--neon-unread-border);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--neon-unread-halo),
+    0 0 18px var(--neon-unread-halo),
+    0 12px 36px rgba(0, 0, 0, calc(0.45 * var(--shadow-k)));
+  overflow: hidden;
+  backdrop-filter: blur(12px);
+}
+
+.attention-rail--collapsed {
+  width: auto;
+  max-height: none;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  overflow: visible;
+}
+
+.attention-rail__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--neon-unread-border);
+  background: rgba(var(--card-rgb), 0.95);
+  color: var(--neon-unread-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow:
+    0 0 0 1px var(--neon-unread-halo),
+    0 0 16px var(--neon-unread-glow),
+    0 8px 24px rgba(0, 0, 0, calc(0.4 * var(--shadow-k)));
+}
+
+.attention-rail__pill:hover {
+  border-color: var(--neon-unread);
+}
+
+.attention-rail__pill-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--neon-unread);
+  box-shadow: 0 0 8px var(--neon-unread);
+  flex: 0 0 auto;
+}
+
+.attention-rail__pill--needs-you:not(.attention-rail__pill--unread) {
+  border-color: var(--danger);
+  color: var(--danger);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, calc(0.4 * var(--shadow-k)));
+}
+
+.attention-rail__pill--needs-you .attention-rail__pill-dot {
+  background: var(--danger);
+  box-shadow: 0 0 8px var(--danger);
+}
+
+.attention-rail__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.03);
+}
+
+.attention-rail__title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.attention-rail__total {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-rail__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.attention-rail__next {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.attention-rail__next:hover {
+  border-color: var(--neon-unread-border);
+  color: var(--neon-unread-text);
+  background: var(--neon-unread-bg);
+}
+
+.attention-rail__kbd {
+  font-family: inherit;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.attention-rail__toggle {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.attention-rail__toggle:hover {
+  background: var(--panel-header);
+  color: var(--text);
+}
+
+.attention-rail__body {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attention-rail__section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.attention-rail__section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.attention-rail__section-head--needs-you {
+  color: var(--danger);
+}
+
+.attention-rail__section-head--unread {
+  color: var(--neon-unread-text);
+}
+
+.attention-rail__section-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.attention-rail__section-head--needs-you .attention-rail__section-dot {
+  background: var(--danger);
+}
+
+.attention-rail__section-head--unread .attention-rail__section-dot {
+  background: var(--neon-unread);
+  box-shadow: 0 0 6px var(--neon-unread);
+}
+
+.attention-rail__section-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-rail__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.attention-rail__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(var(--tint-rgb), 0.03);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.attention-rail__item--needs-you {
+  border-left: 3px solid var(--danger);
+}
+
+.attention-rail__item--unread {
+  border-left: 3px solid var(--neon-unread);
+}
+
+.attention-rail__item:hover {
+  background: var(--panel-header);
+  border-color: var(--neon-unread-border);
+}
+
+.attention-rail__item--needs-you:hover {
+  border-color: var(--danger);
+}
+
+.attention-rail__item-main {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.attention-rail__item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.attention-rail__item-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-rail__age {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.attention-rail__age--warm {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.attention-rail__item-preview {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-rail__mark-seen {
+  flex: 0 0 auto;
+  margin: 6px 6px 0 0;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1px solid var(--neon-unread-border);
+  background: var(--neon-unread-bg);
+  color: var(--neon-unread-text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.attention-rail__mark-seen:hover {
+  border-color: var(--neon-unread);
+  box-shadow: 0 0 8px var(--neon-unread-glow);
 }

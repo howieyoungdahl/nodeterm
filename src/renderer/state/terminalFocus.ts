@@ -17,10 +17,14 @@ export const useTerminalFocus = create<{
   nodeId: string | null
   /** Bumped on every request so re-requesting the same node still fires a subscriber effect. */
   nonce: number
+  /** When true, hand focus to xterm without clearing unread immediately (dwell/interaction clears it). */
+  deferRead: boolean
   /** Ask a node's terminal to take the keyboard now. */
-  request(nodeId: string): void
+  request(nodeId: string, opts?: { deferRead?: boolean }): void
 }>((set) => ({
   nodeId: null,
   nonce: 0,
-  request: (nodeId) => set((s) => ({ nodeId, nonce: s.nonce + 1 }))
+  deferRead: false,
+  request: (nodeId, opts) =>
+    set((s) => ({ nodeId, nonce: s.nonce + 1, deferRead: !!opts?.deferRead }))
 }))

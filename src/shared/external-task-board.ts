@@ -26,6 +26,12 @@ export interface LaneStatusRow {
   parentNodeId?: string
   /** The recorder's own verdict that this lane waits on a person. Absent in older files. */
   needs_person?: boolean
+  unseen?: boolean
+  unseen_pinned?: boolean
+  seen_at?: string
+  reply_summary?: string
+  reply_quote?: string
+  turn_ended_at?: string
   reason?: string
   waiting_on?: string
   asks?: { key?: string; owner?: string; question?: string; via?: string }[]

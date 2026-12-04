@@ -212,6 +212,7 @@ export interface ShortcutKeyEvent {
   shiftKey: boolean
   altKey: boolean
   key: string
+  code?: string
 }
 
 /** The concrete modifier flags a chord requires on `isMac`. `Cmd` resolves to meta on mac and
@@ -239,7 +240,14 @@ export function matchesShortcut(e: ShortcutKeyEvent, s: string, isMac: boolean):
   const need = resolvedModifiers(parsed, isMac)
   if (e.metaKey !== need.meta || e.ctrlKey !== need.ctrl) return false
   if (e.shiftKey !== need.shift || e.altKey !== need.alt) return false
-  return parsed.key !== null && normalizeKey(e.key) === parsed.key
+  if (parsed.key === null) return false
+  if (normalizeKey(e.key) === parsed.key) return true
+  // On macOS, Option+letter produces a dead key or accented symbol in e.key while e.code still
+  // names the physical letter (e.g. Option+N -> key 'Dead', code 'KeyN').
+  if (need.alt && parsed.key.length === 1 && /^[A-Z]$/.test(parsed.key) && e.code === `Key${parsed.key}`) {
+    return true
+  }
+  return false
 }
 
 /** True when `e`'s currently-held modifiers EXACTLY cover `s`'s modifiers (no key check, and no

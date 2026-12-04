@@ -93,6 +93,8 @@ export interface MirrorEntry extends CodexStatusMetadata {
    *  the session-name sweep so a reader with no canvas (the phone) sees the CURRENT name, not
    *  whatever the node title was when it was last open. Absent until resolved. */
   name?: string
+  /** When the user last read or acknowledged this node (ms epoch). Persisted across restarts. */
+  lastSeenAt?: number
   /**
    * When the state was last asserted (freshness). Drives the done-holdoff and the expiry
    * sweep — refreshed by every state/session reduction (incl. same-state working from tool
@@ -246,6 +248,8 @@ export interface MirrorFile {
        *  agent/session the entry still holds underneath, which a restart restores. */
       hookAgentId?: AgentId
       hookSessionId?: string
+      /** When the user last read or acknowledged this node (ms epoch). */
+      lastSeenAt?: number
       updatedAt: number
     }
   >
@@ -664,12 +668,13 @@ export function buildFile(
 ): MirrorFile {
   const out: MirrorFile = { v: 1, updatedAt: now, nodes: {} }
   for (const [id, e] of Object.entries(nodes)) {
-    if (now - e.updatedAt > expireMs) continue
+    const lastTouch = Math.max(e.updatedAt, e.lastSeenAt ?? 0)
+    if (now - lastTouch > expireMs) continue
     // Undefined fields drop out of JSON.stringify — an idle node keeps agentId/sessionId
     // without a `state` key.
     // Foreground Antigravity owns the pane: the reader is told the agent that is running, not the
     // ended hook session underneath it, whose model, account and session name all belong to that
-    // other CLI (W-1650: an `agy` card read "Opus 5.5" off the Claude session it replaced).
+    // other CLI.
     const ag = e.antigravity
     out.nodes[id] = {
       ...(e.agentId === 'codex' && !ag ? {
@@ -690,6 +695,7 @@ export function buildFile(
         ...(e.account ? { account: e.account } : {}),
         ...(e.name ? { name: e.name } : {})
       }),
+      ...(e.lastSeenAt !== undefined ? { lastSeenAt: e.lastSeenAt } : {}),
       updatedAt: e.updatedAt
     }
   }
@@ -1333,7 +1339,8 @@ function loadPersisted(file: string): void {
       for (const [id, e] of Object.entries(doc.nodes)) {
         if (!e || typeof e !== 'object') continue
         const updatedAt = typeof e.updatedAt === 'number' ? e.updatedAt : 0
-        if (now - updatedAt > NODE_RETENTION_MS || (e.state === 'working' && now - updatedAt > EXPIRE_MS)) continue
+        const lastSeenAt = typeof e.lastSeenAt === 'number' && Number.isFinite(e.lastSeenAt) ? e.lastSeenAt : undefined
+        if (now - Math.max(updatedAt, lastSeenAt ?? 0) > NODE_RETENTION_MS || (e.state === 'working' && now - updatedAt > EXPIRE_MS)) continue
         state.set(id, {
           state: e.state,
           ...(typeof e.idleSince === 'number' && Number.isFinite(e.idleSince) && !e.state ? { idleSince: e.idleSince } : {}),
@@ -1349,6 +1356,7 @@ function loadPersisted(file: string): void {
           // read as "no account observed" while occupying the slot of one that was.
           ...(isObservedAccount(e.account) ? { account: e.account } : {}),
           ...(e.name ? { name: e.name } : {}),
+          ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
           updatedAt,
           // Marked, and FORCED unverified whatever the file said. Codex exports proof as telemetry,
           // never as restart authority. A file this
@@ -1997,12 +2005,13 @@ export function workingNodes(): { nodeId: string; agentId?: string; sessionId?: 
 export function agentStatusSnapshot(now = Date.now()): AgentStatusSnapshot {
   const nodes: Record<string, AgentStatusSnapshotEntry> = {}
   for (const [nodeId, e] of state) {
-    if (!e.state && e.idleSince === undefined && e.endedAt === undefined) continue
-    if (now - e.updatedAt > NODE_RETENTION_MS) continue
+    if (!e.state && e.idleSince === undefined && e.endedAt === undefined && e.lastSeenAt === undefined) continue
+    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0) > NODE_RETENTION_MS) continue
     nodes[nodeId] = {
       state: e.state,
       idleSince: e.idleSince,
       ...(e.endedAt !== undefined && !e.state ? { endedAt: e.endedAt } : {}),
+      ...(e.lastSeenAt !== undefined ? { lastSeenAt: e.lastSeenAt } : {}),
       // The renderer seeds identity from this; an `agy` pane must not seed the hook session it
       // replaced (see buildFile).
       agentId: e.antigravity ? ANTIGRAVITY_AGENT_ID : e.agentId,
@@ -2045,16 +2054,27 @@ export function sessionNameSweepEntries(): {
   }))
 }
 
-export function ackDone(nodeId: string): void {
-  if (!nodeId) return
+function stampNodeSeen(nodeId: string, seenTs: number): boolean {
+  const prev = state.get(nodeId)
+  if (prev && prev.lastSeenAt !== undefined && prev.lastSeenAt >= seenTs) return false
+  if (prev) {
+    state.set(nodeId, { ...prev, lastSeenAt: seenTs })
+  } else {
+    // Nodes without hook events (e.g. non-hook CLI panes) still persist when they were last seen.
+    state.set(nodeId, { lastSeenAt: seenTs, updatedAt: seenTs })
+  }
+  return true
+}
+
+function resolveDoneInboxFor(nodeId: string, ts: number): boolean {
   let latest: InboxEvent | undefined
   for (const e of inboxEvents) {
     if (e.nodeId === nodeId && e.kind === 'done' && !e.resolved) {
       e.resolved = true
-      latest = e // feed is oldest→newest, so the last match is the newest done
+      latest = e // feed is oldest->newest, so the last match is the newest done
     }
   }
-  if (!latest) return
+  if (!latest) return false
   fireNodeStateChange({
     nodeId,
     agentId: latest.agentId,
@@ -2062,9 +2082,38 @@ export function ackDone(nodeId: string): void {
     event: 'end',
     state: 'done',
     ack: true,
-    ts: Date.now()
+    ts
   })
+  return true
+}
+
+/**
+ * Record when the user last read or interacted with a node, persisting `lastSeenAt` to the
+ * mirror file and resolving any pending done inbox event for cross-surface sync.
+ */
+export function recordNodeSeen(nodeId: string, ts?: number): void {
+  if (!nodeId) return
+  const seenTs = typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now()
+  const stamped = stampNodeSeen(nodeId, seenTs)
+  const resolved = resolveDoneInboxFor(nodeId, seenTs)
+  if (stamped || resolved) scheduleWrite()
+}
+
+/**
+ * Clear a node's seen watermark so an explicit keep-unread action is reflected in the mirror.
+ */
+export function markNodeUnread(nodeId: string): void {
+  if (!nodeId) return
+  const prev = state.get(nodeId)
+  if (!prev || prev.lastSeenAt === undefined) return
+  const next = { ...prev }
+  delete next.lastSeenAt
+  state.set(nodeId, next)
   scheduleWrite()
+}
+
+export function ackDone(nodeId: string): void {
+  recordNodeSeen(nodeId)
 }
 
 /**
@@ -2156,7 +2205,9 @@ export async function flush(): Promise<void> {
   const inbox: MirrorInbox = { events: inboxEvents, nodes: Object.fromEntries(inboxNodes) }
   const doc = buildFile(Object.fromEntries(state), now, undefined, safeSettings(), safeUsage(), inbox, safeServer())
   // Also drop expired entries from memory so the map itself can't grow without bound.
-  for (const [id, e] of state) if (now - e.updatedAt > NODE_RETENTION_MS) state.delete(id)
+  for (const [id, e] of state) {
+    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0) > NODE_RETENTION_MS) state.delete(id)
+  }
   // Prune stale per-node activity the same way (events stay — they are capped feed history).
   for (const [id, n] of inboxNodes) if (now - n.updatedAt > EXPIRE_MS) inboxNodes.delete(id)
   for (const cb of flushListeners) {

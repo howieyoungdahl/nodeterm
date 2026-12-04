@@ -248,6 +248,31 @@ describe('clearUnread — cross-surface ack vs. external (host-driven) clear', (
     store.getState().clearUnread(id, { external: true })
     expect(acked).toEqual([])
   })
+
+  it('acks and records lastSeenById for a node with no hook entry yet without inventing byId state', () => {
+    const acked: string[] = []
+    const { store } = createAgentStatusSession(undefined, (id) => acked.push(id))
+    store.getState().clearUnread('non-hook-1')
+    expect(acked).toEqual(['non-hook-1'])
+    expect(store.getState().byId['non-hook-1']).toBeUndefined()
+    expect(store.getState().lastSeenById['non-hook-1']).toEqual(expect.any(Number))
+  })
+
+  it('seedFromSnapshot merges lastSeenAt without inventing byId state for stateless entries', () => {
+    const { store } = createAgentStatusSession()
+    const now = 1_700_000_000_000
+    store.getState().seedFromSnapshot({
+      takenAt: now,
+      nodes: {
+        'non-hook-2': { updatedAt: now, lastSeenAt: now - 5_000 },
+        'hook-1': { state: 'done', updatedAt: now - 10_000, lastSeenAt: now - 2_000 }
+      }
+    }, now)
+    expect(store.getState().byId['non-hook-2']).toBeUndefined()
+    expect(store.getState().lastSeenById['non-hook-2']).toBe(now - 5_000)
+    expect(store.getState().byId['hook-1']?.state).toBe('done')
+    expect(store.getState().lastSeenById['hook-1']).toBe(now - 2_000)
+  })
 })
 
 describe('the verified evidence for a transition', () => {

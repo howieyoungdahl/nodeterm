@@ -18,6 +18,8 @@ import {
   _resetForTest,
   _inboxSnapshot,
   _snapshot,
+  ackDone,
+  recordNodeSeen,
   workingNodes,
   agentStatusSnapshot,
   type InboxEvent
@@ -190,4 +192,19 @@ it('does not restore working older than six hours', () => {
   fs.writeFileSync(file, JSON.stringify({ nodes: { n1: { state: 'working', agentId: 'claude', updatedAt: Date.now() - 7 * 3600_000 } } }))
   initAgentStatusMirror(file)
   expect(_snapshot().n1).toBeUndefined()
+})
+
+it('preserves lastSeenAt across restart for both hook-backed and hookless nodes', async () => {
+  initAgentStatusMirror(file)
+  recordAgentEvent(ev({ nodeId: 'n1', state: 'working', newTurn: true }))
+  recordAgentEvent(ev({ nodeId: 'n1', state: 'done', lastMessage: 'Done' }))
+  ackDone('n1')
+  const seenHookless = Date.now()
+  recordNodeSeen('ag-1', seenHookless)
+
+  await restart()
+
+  expect(_snapshot().n1?.lastSeenAt).toEqual(expect.any(Number))
+  expect(_snapshot()['ag-1']?.lastSeenAt).toBe(seenHookless)
+  expect(agentStatusSnapshot().nodes['ag-1']?.lastSeenAt).toBe(seenHookless)
 })
