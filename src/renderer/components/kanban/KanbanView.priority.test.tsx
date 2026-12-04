@@ -351,6 +351,8 @@ it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', 
     })
 
     const unseenCol = host.querySelector('.kanban-col[aria-label="Unseen replies"]')!
+    const lanesGrid = host.querySelector<HTMLElement>('.kanban-board__columns--lanes')!
+    expect(lanesGrid.style.getPropertyValue('--lane-columns')).toBe('8')
     const unseenIds = [...unseenCol.querySelectorAll('.kanban-card')].map(el => el.getAttribute('data-node-id'))
     expect(unseenIds).toEqual(['newer', 'older'])
     const newerCard = unseenCol.querySelector('[data-node-id="newer"]')!

@@ -696,6 +696,7 @@ export function buildAgentApi(
   | 'onUnreadClear'
   | 'answerPermission'
   | 'ackDone'
+  | 'markNodeUnread'
 > {
   return {
     onAgentStatus: (listener) => client.subscribe(IPC.agentStatus, listener as Listener),
@@ -729,6 +730,9 @@ export function buildAgentApi(
     // live-update to the paired phone, same as desktop. See agent-status-mirror `ackDone`.
     ackDone: (nodeId) => {
       void client.request(IPC.agentAckDone, nodeId)
+    },
+    markNodeUnread: (nodeId) => {
+      void client.request(IPC.agentMarkUnread, nodeId)
     }
   }
 }

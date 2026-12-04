@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { KanbanLabel, ProjectKanban } from '@shared/types'
 import { AGENT_CONFIG, BUILTIN_AGENT_IDS, type AgentId } from '@shared/agents/config'
 import { useViewMode } from '../../state/viewMode'
@@ -929,7 +929,10 @@ export const KanbanView = memo(function KanbanView({
           ) : columnCards.lanes && laneView === 'lights' ? (
             <LaneLights columns={columnCards.lanes} rows={laneRows} models={laneModels.labels} tasks={placement}
               onOpenTerminal={setModalNodeId} onOpenCanvas={onOpenNode} />
-          ) : columnCards.lanes ? <div className="kanban-board__columns kanban-board__columns--lanes">
+          ) : columnCards.lanes ? <div
+            className="kanban-board__columns kanban-board__columns--lanes"
+            style={{ '--lane-columns': columnCards.lanes.length } as CSSProperties}
+          >
             {columnCards.lanes.map(column => (
               <section
                 className={`kanban-col${column.id === 'unseen-replies' ? ' kanban-col--unseen-replies' : ''}`}

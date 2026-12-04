@@ -2674,5 +2674,7 @@ describe('lastSeenAt persistence across hook and non-hook nodes', () => {
     await flush()
     const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as MirrorFile
     expect(saved.nodes.n1?.lastSeenAt).toBeUndefined()
+    const latestDone = [...(saved.inbox?.events ?? [])].reverse().find((e) => e.nodeId === 'n1' && e.kind === 'done')
+    expect(latestDone?.resolved).toBe(false)
   })
 })

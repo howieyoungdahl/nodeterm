@@ -156,6 +156,9 @@ export const IPC = {
    *  node's done inbox event(s) + dismisses the paired phone's lingering DONE Live Activity. Arg:
    *  `nodeId: string`. Fire-and-forget. See agent-status-mirror `ackDone`. */
   agentAckDone: 'agent:ack-done',
+  /** Renderer → main/server: the user explicitly marked a node Keep unread. Clears `lastSeenAt`
+   *  in the mirror so the unread state persists across reloads and lane syncs. Arg: `nodeId: string`. */
+  agentMarkUnread: 'agent:mark-unread',
   /** main/server → renderer: drop the unread flag for a node because the phone READ its finished
    *  session (a `~/.nodeterm/acks/<nodeId>.seen` the host swept). Arg: `nodeId: string`. The
    *  renderer clears unread WITHOUT re-acking (external clear — see agentStatus.clearUnread's

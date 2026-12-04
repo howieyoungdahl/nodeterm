@@ -308,7 +308,7 @@ export interface AgentStatusStore {
   /** Record that this node just launched a background shell task (see `backgroundTaskAt`).
    *  Transient — nothing is written to localStorage. */
   markBackgroundTask(id: string): void
-  markUnread(id: string): void
+  markUnread(id: string, opts?: { clearSeen?: boolean }): void
   /**
    * Drop a node's unread flag. By default a clear of a FINISHED (done) node also ACKs the read
    * cross-surface (dismisses the paired phone's DONE Live Activity via the mirror's `ackDone`).
@@ -387,7 +387,8 @@ export interface AgentStatusSession {
  */
 export function createAgentStatusSession(
   persistKey?: string,
-  ackDone?: (nodeId: string) => void
+  ackDone?: (nodeId: string) => void,
+  markNodeUnread?: (nodeId: string) => void
 ): AgentStatusSession {
   if (persistKey === KEY) migrateLegacyKey()
 
@@ -864,13 +865,19 @@ export function createAgentStatusSession(
         return { byId: { ...s.byId, [id]: { ...prev, backgroundTaskAt: Date.now() } } }
       }),
 
-    markUnread: (id) =>
+    markUnread: (id, opts) =>
       set((s) => {
         const prev = s.byId[id] ?? EMPTY
-        if (prev.unread) return s
-        const byId = { ...s.byId, [id]: { ...prev, unread: true } }
-        save(byId)
-        return { byId }
+        const clearSeen = opts?.clearSeen === true
+        if (clearSeen) markNodeUnread?.(id)
+        const hasSeen = clearSeen && id in s.lastSeenById
+        if (prev.unread && !hasSeen) return s
+        const byId = prev.unread ? s.byId : { ...s.byId, [id]: { ...prev, unread: true } }
+        if (!prev.unread) save(byId)
+        if (!hasSeen) return { byId }
+        const lastSeenById = { ...s.lastSeenById }
+        delete lastSeenById[id]
+        return { byId, lastSeenById }
       }),
 
     clearUnread: (id, opts) =>
@@ -999,7 +1006,11 @@ export function agentStatusForApi(api: NodeTerminalApi): AgentStatusSession {
   // Keyless — remote status is never persisted (4a) — but the done-read ack routes to THAT core's
   // api (a remote/relay core acks on its own host), so reading a finished remote session dismisses
   // its phone activity too. A nullish api (node-env tests) gets no ack.
-  const session = createAgentStatusSession(undefined, api ? (id) => api.ackDone(id) : undefined)
+  const session = createAgentStatusSession(
+    undefined,
+    api ? (id) => api.ackDone(id) : undefined,
+    api ? (id) => api.markNodeUnread?.(id) : undefined
+  )
   if (api) instanceByApi.set(api, session)
   return session
 }
@@ -1015,9 +1026,15 @@ export function agentStatusForApi(api: NodeTerminalApi): AgentStatusSession {
  */
 // The default (local core) acks the finished-session read to `window.nodeTerminal.ackDone` — guarded
 // for node-environment tests where no preload exists (the callback is invoked later, at clear time).
-const defaultAgentStatus = createAgentStatusSession(KEY, (id) => {
-  if (typeof window !== 'undefined') window.nodeTerminal?.ackDone?.(id)
-})
+const defaultAgentStatus = createAgentStatusSession(
+  KEY,
+  (id) => {
+    if (typeof window !== 'undefined') window.nodeTerminal?.ackDone?.(id)
+  },
+  (id) => {
+    if (typeof window !== 'undefined') window.nodeTerminal?.markNodeUnread?.(id)
+  }
+)
 export { defaultAgentStatus }
 if (typeof window !== 'undefined' && window.nodeTerminal) {
   instanceByApi.set(window.nodeTerminal as NodeTerminalApi, defaultAgentStatus)
