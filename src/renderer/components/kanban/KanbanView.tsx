@@ -721,7 +721,6 @@ export const KanbanView = memo(function KanbanView({
         laneModel={laneModels.labels.get(s.id)}
         laneUnseen={isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
         laneHeldRead={laneMode && heldReadIds.has(s.id)}
-        laneTurnEndedAt={laneMode && laneRows.get(s.id)?.state !== 'working' ? laneRows.get(s.id)?.turn_ended_at : undefined}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}

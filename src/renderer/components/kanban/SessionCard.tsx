@@ -40,8 +40,6 @@ interface SessionCardProps {
   laneUnseen?: boolean
   /** True when this card was read/clicked in the current Lanes view and is held in place until Re-sort. */
   laneHeldRead?: boolean
-  /** ISO timestamp when the lane's last turn ended (from laneStatus), shown on stopped Lanes cards. */
-  laneTurnEndedAt?: string
   priorityNow?: number
   supportingSessions?: KanbanSession[]
   urgentSupportingCount?: number
@@ -64,7 +62,7 @@ interface SessionCardProps {
 }
 
 export const SessionCard = memo(function SessionCard({
-  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, laneTurnEndedAt, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
+  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
   workspaceSessionId = 'local', parent, childIds, indented, onOpenParent, supportingSessions = [], urgentSupportingCount = 0, supportsExpanded = false, onToggleSupport
 }: SessionCardProps) {
   // THIS card's agent status, subscribed per card rather than threaded down from the board.
@@ -131,35 +129,6 @@ export const SessionCard = memo(function SessionCard({
     meterShowsModel ||
     agMeterShowsModel ||
     (!!status?.antigravity?.active && !!status.antigravity.modelLabel)
-  const isLaneWorking =
-    status?.state === 'working' ||
-    (status?.antigravity?.active && status.antigravity.turn === 'working')
-  const laneEndedMs = (() => {
-    if (isLaneWorking) return undefined
-    const rowMs = laneTurnEndedAt ? Date.parse(laneTurnEndedAt) : NaN
-    const agyMs = status?.antigravity?.active ? status.antigravity.turnUpdatedAt : undefined
-    const hasRow = Number.isFinite(rowMs)
-    const hasAgy = typeof agyMs === 'number' && Number.isFinite(agyMs)
-    if (hasRow && hasAgy) return Math.max(rowMs, agyMs)
-    if (hasAgy) return agyMs
-    return hasRow ? rowMs : undefined
-  })()
-  const laneEndedAge = (() => {
-    if (laneEndedMs === undefined) return undefined
-    const delta = Math.max(0, priorityNow - laneEndedMs)
-    const mins = Math.floor(delta / 60_000)
-    const label =
-      mins < 1 ? 'just now' : mins < 60 ? `${mins}m ago` : mins < 1440 ? `${Math.floor(mins / 60)}h ago` : `${Math.floor(mins / 1440)}d ago`
-    const stale = delta >= 60 * 60_000
-    const warm = delta >= 15 * 60_000
-    return {
-      text: stale ? `Ended ${label} · stale` : `Ended ${label}`,
-      stale,
-      warm,
-      title: `Turn ended ${new Date(laneEndedMs).toLocaleString()}`
-    }
-  })()
-  const showLaneModel = Boolean(laneModel && !modelAlreadyShown)
   const hasDetail =
     !!meterSessionId || !!sessionLabel || !!accountChip || stickyPreview.includes('\n')
   return (
@@ -351,19 +320,7 @@ export const SessionCard = memo(function SessionCard({
           )}
         </div>
       )}
-      {(showLaneModel || laneEndedAge) && (
-        <div className="kanban-card__lane-meta">
-          {showLaneModel && <span className="kanban-card__lane-model" title={laneModel}>{laneModel}</span>}
-          {laneEndedAge && (
-            <span
-              className={`kanban-card__lane-age${laneEndedAge.stale ? ' kanban-card__lane-age--stale' : laneEndedAge.warm ? ' kanban-card__lane-age--warm' : ''}`}
-              title={laneEndedAge.title}
-            >
-              {laneEndedAge.text}
-            </span>
-          )}
-        </div>
-      )}
+      {laneModel && !modelAlreadyShown && <div className="kanban-card__lane-model" title={laneModel}>{laneModel}</div>}
       {laneSummary && <div className="kanban-card__lane-summary" title={laneSummary}>{laneSummary}</div>}
     </div>
   )
