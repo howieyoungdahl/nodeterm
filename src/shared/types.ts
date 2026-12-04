@@ -1310,6 +1310,8 @@ export interface AgentStatusSnapshotEntry {
   endedAt?: number
   /** When the user last read or acknowledged this node (ms epoch). */
   lastSeenAt?: number
+  /** When the user last typed genuine keyboard input into this node (ms epoch). */
+  lastUserInputAt?: number
   agentId?: AgentId
   sessionId?: string
   /** When the mirror last asserted the state or session boundary (ms epoch). */
@@ -3289,6 +3291,9 @@ export interface NodeTerminalApi {
   /** Notify the core that the user explicitly marked a node Keep unread. Clears persisted
    *  `lastSeenAt` so reloads and external lane status stay unread. Fire-and-forget. */
   markNodeUnread?(nodeId: string): void
+  /** Notify the core that the user typed genuine keyboard input into this node's terminal.
+   *  Persists `lastUserInputAt` across reloads and restarts. Fire-and-forget. */
+  recordNodeUserInput?(nodeId: string): void
   /** Fires when the host swept a phone read-ack (`~/.nodeterm/acks/<nodeId>.seen`) for a finished
    *  session: the renderer should drop the node's unread flag WITHOUT re-acking (call
    *  `clearUnread(id, { external: true })`, so it does not loop back into `ackDone`). Arg is the

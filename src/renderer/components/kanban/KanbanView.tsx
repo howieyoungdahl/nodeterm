@@ -33,6 +33,7 @@ import {
   type LaneSortMode,
   type LiveLane
 } from '../../lib/laneBoardColumns'
+import { classifyLaneOrigin, matchesLaneOrigin } from '../../lib/laneOrigin'
 import { effectiveLaneRow, isLaneRowUnseen } from '../../lib/unseenStatus'
 import { statusViewFor } from '../../lib/nodeStatusView'
 import type { ExternalTask } from '@shared/external-task-board'
@@ -66,6 +67,7 @@ export interface KanbanSession {
   pinned?: boolean
   manualPlacement?: boolean
   parentNodeId?: string
+  agentCreated?: boolean
   organization?: import('@shared/kanban-organization').NodeOrganization
   id: string
   title: string
@@ -205,6 +207,9 @@ export const KanbanView = memo(function KanbanView({
   const laneStatus = useExternalBoard(s => s.project === projectId ? s.laneStatus : undefined)
   const laneStatusConfigured = useExternalBoard(s => s.project === projectId && s.laneStatusConfigured)
   const lastSeenById = useAgentStatus(s => s.lastSeenById)
+  const lastUserInputById = useAgentStatus(s => s.lastUserInputById)
+  const laneOrigin = useViewMode(s => s.laneOriginByProject[projectId] ?? 'all')
+  const setLaneOrigin = useViewMode(s => s.setLaneOrigin)
   const laneRows = useMemo(() => {
     const map = new Map<string, NonNullable<typeof laneStatus>['rows'][number]>()
     for (const row of laneStatus?.rows ?? []) {
@@ -573,6 +578,10 @@ export const KanbanView = memo(function KanbanView({
       const own = vis(sessionIds).flatMap((id) => {
         const card = byId.get(id)
         if (!card) return []
+        if (laneOrigin !== 'all') {
+          const origin = classifyLaneOrigin(card, laneRows.get(id), lastUserInputById[id])
+          if (!matchesLaneOrigin(origin, laneOrigin)) return []
+        }
         const model = laneModels.labels.get(id)
         if (modelFilter && modelFilter !== (model ? 'model:' + model : 'unknown')) return []
         if (workflowBoard) return !workflow || placement.get(id)?.workflow === workflow ? [card] : []
@@ -589,7 +598,7 @@ export const KanbanView = memo(function KanbanView({
       for (const card of own) {
         if (unreadIds.has(card.id) || laneRows.get(card.id)?.unseen === true) effectiveUnread.add(card.id)
       }
-      const pinScope = `${projectId}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
+      const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
       const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
       const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread)
       return {
@@ -610,7 +619,7 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels, laneSortMode, laneSortRev, antigravityTurnAt, externalTasks, projectId, laneStatus])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels, laneSortMode, laneSortRev, antigravityTurnAt, externalTasks, projectId, laneStatus, laneOrigin, lastUserInputById])
 
   useLayoutEffect(() => {
     if (!laneMode || !columnCards.nextLanePins) return
@@ -838,10 +847,20 @@ export const KanbanView = memo(function KanbanView({
         <span className="kanban-header__dot" style={{ background: projectColor }} />
         <span className="kanban-header__name">{projectName}</span>
         {laneMode ? (
-          <div className="kanban-board-view" role="group" aria-label="Lanes view">
-            <button type="button" aria-pressed={laneView === 'columns'} onClick={() => setLaneView('columns')}>Columns</button>
-            <button type="button" aria-pressed={laneView === 'lights'} onClick={() => setLaneView('lights')}>Lights</button>
-          </div>
+          <>
+            <div className="kanban-board-view" role="group" aria-label="Lanes view">
+              <button type="button" aria-pressed={laneView === 'columns'} onClick={() => setLaneView('columns')}>Columns</button>
+              <button type="button" aria-pressed={laneView === 'lights'} onClick={() => setLaneView('lights')}>Lights</button>
+            </div>
+            <div className="kanban-origin-view" role="group" aria-label="Lane origin">
+              <button type="button" aria-pressed={laneOrigin === 'all'}
+                title="Show all lanes" onClick={() => setLaneOrigin(projectId, 'all')}>All</button>
+              <button type="button" aria-pressed={laneOrigin === 'typed'}
+                title="Show cards you opened or typed into" onClick={() => setLaneOrigin(projectId, 'typed')}>Typed by me</button>
+              <button type="button" aria-pressed={laneOrigin === 'agent'}
+                title="Show cards started by other models, agents, or automation" onClick={() => setLaneOrigin(projectId, 'agent')}>Agent-started</button>
+            </div>
+          </>
         ) : showTaskModes && source !== 'github' && (
           <div className="kanban-board-view" role="group" aria-label="Board view">
             <button type="button" aria-pressed={columnMode === 'canvas'}

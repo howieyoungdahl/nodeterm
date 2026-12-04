@@ -95,6 +95,8 @@ export interface MirrorEntry extends CodexStatusMetadata {
   name?: string
   /** When the user last read or acknowledged this node (ms epoch). Persisted across restarts. */
   lastSeenAt?: number
+  /** When the user last typed genuine keyboard input into this node (ms epoch). Persisted across restarts. */
+  lastUserInputAt?: number
   /**
    * When the state was last asserted (freshness). Drives the done-holdoff and the expiry
    * sweep — refreshed by every state/session reduction (incl. same-state working from tool
@@ -250,6 +252,8 @@ export interface MirrorFile {
       hookSessionId?: string
       /** When the user last read or acknowledged this node (ms epoch). */
       lastSeenAt?: number
+      /** When the user last typed genuine keyboard input into this node (ms epoch). */
+      lastUserInputAt?: number
       updatedAt: number
     }
   >
@@ -668,7 +672,7 @@ export function buildFile(
 ): MirrorFile {
   const out: MirrorFile = { v: 1, updatedAt: now, nodes: {} }
   for (const [id, e] of Object.entries(nodes)) {
-    const lastTouch = Math.max(e.updatedAt, e.lastSeenAt ?? 0)
+    const lastTouch = Math.max(e.updatedAt, e.lastSeenAt ?? 0, e.lastUserInputAt ?? 0)
     if (now - lastTouch > expireMs) continue
     // Undefined fields drop out of JSON.stringify — an idle node keeps agentId/sessionId
     // without a `state` key.
@@ -696,6 +700,7 @@ export function buildFile(
         ...(e.name ? { name: e.name } : {})
       }),
       ...(e.lastSeenAt !== undefined ? { lastSeenAt: e.lastSeenAt } : {}),
+      ...(e.lastUserInputAt !== undefined ? { lastUserInputAt: e.lastUserInputAt } : {}),
       updatedAt: e.updatedAt
     }
   }
@@ -1340,7 +1345,8 @@ function loadPersisted(file: string): void {
         if (!e || typeof e !== 'object') continue
         const updatedAt = typeof e.updatedAt === 'number' ? e.updatedAt : 0
         const lastSeenAt = typeof e.lastSeenAt === 'number' && Number.isFinite(e.lastSeenAt) ? e.lastSeenAt : undefined
-        if (now - Math.max(updatedAt, lastSeenAt ?? 0) > NODE_RETENTION_MS || (e.state === 'working' && now - updatedAt > EXPIRE_MS)) continue
+        const lastUserInputAt = typeof e.lastUserInputAt === 'number' && Number.isFinite(e.lastUserInputAt) ? e.lastUserInputAt : undefined
+        if (now - Math.max(updatedAt, lastSeenAt ?? 0, lastUserInputAt ?? 0) > NODE_RETENTION_MS || (e.state === 'working' && now - updatedAt > EXPIRE_MS)) continue
         state.set(id, {
           state: e.state,
           ...(typeof e.idleSince === 'number' && Number.isFinite(e.idleSince) && !e.state ? { idleSince: e.idleSince } : {}),
@@ -1357,6 +1363,7 @@ function loadPersisted(file: string): void {
           ...(isObservedAccount(e.account) ? { account: e.account } : {}),
           ...(e.name ? { name: e.name } : {}),
           ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+          ...(lastUserInputAt !== undefined ? { lastUserInputAt } : {}),
           updatedAt,
           // Marked, and FORCED unverified whatever the file said. Codex exports proof as telemetry,
           // never as restart authority. A file this
@@ -2005,13 +2012,14 @@ export function workingNodes(): { nodeId: string; agentId?: string; sessionId?: 
 export function agentStatusSnapshot(now = Date.now()): AgentStatusSnapshot {
   const nodes: Record<string, AgentStatusSnapshotEntry> = {}
   for (const [nodeId, e] of state) {
-    if (!e.state && e.idleSince === undefined && e.endedAt === undefined && e.lastSeenAt === undefined) continue
-    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0) > NODE_RETENTION_MS) continue
+    if (!e.state && e.idleSince === undefined && e.endedAt === undefined && e.lastSeenAt === undefined && e.lastUserInputAt === undefined) continue
+    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0, e.lastUserInputAt ?? 0) > NODE_RETENTION_MS) continue
     nodes[nodeId] = {
       state: e.state,
       idleSince: e.idleSince,
       ...(e.endedAt !== undefined && !e.state ? { endedAt: e.endedAt } : {}),
       ...(e.lastSeenAt !== undefined ? { lastSeenAt: e.lastSeenAt } : {}),
+      ...(e.lastUserInputAt !== undefined ? { lastUserInputAt: e.lastUserInputAt } : {}),
       // The renderer seeds identity from this; an `agy` pane must not seed the hook session it
       // replaced (see buildFile).
       agentId: e.antigravity ? ANTIGRAVITY_AGENT_ID : e.agentId,
@@ -2097,6 +2105,24 @@ export function recordNodeSeen(nodeId: string, ts?: number): void {
   const stamped = stampNodeSeen(nodeId, seenTs)
   const resolved = resolveDoneInboxFor(nodeId, seenTs)
   if (stamped || resolved) scheduleWrite()
+}
+
+/**
+ * Record when the user last typed genuine keyboard input into a node, persisting `lastUserInputAt`
+ * across reloads and restarts so the Lanes board and Attention Rail can separate user-typed cards
+ * from agent-started ones.
+ */
+export function recordNodeUserInput(nodeId: string, ts?: number): void {
+  if (!nodeId) return
+  const inputTs = typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now()
+  const prev = state.get(nodeId)
+  if (prev && prev.lastUserInputAt !== undefined && prev.lastUserInputAt >= inputTs) return
+  if (prev) {
+    state.set(nodeId, { ...prev, lastUserInputAt: inputTs })
+  } else {
+    state.set(nodeId, { lastUserInputAt: inputTs, updatedAt: inputTs })
+  }
+  scheduleWrite()
 }
 
 /**
@@ -2221,7 +2247,7 @@ export async function flush(): Promise<void> {
   const doc = buildFile(Object.fromEntries(state), now, undefined, safeSettings(), safeUsage(), inbox, safeServer())
   // Also drop expired entries from memory so the map itself can't grow without bound.
   for (const [id, e] of state) {
-    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0) > NODE_RETENTION_MS) state.delete(id)
+    if (now - Math.max(e.updatedAt, e.lastSeenAt ?? 0, e.lastUserInputAt ?? 0) > NODE_RETENTION_MS) state.delete(id)
   }
   // Prune stale per-node activity the same way (events stay — they are capped feed history).
   for (const [id, n] of inboxNodes) if (now - n.updatedAt > EXPIRE_MS) inboxNodes.delete(id)

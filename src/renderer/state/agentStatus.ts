@@ -248,6 +248,8 @@ export interface AgentStatusStore {
   byId: Record<string, AgentNodeStatus>
   /** When each node was last read or acknowledged locally or in the mirror (ms epoch). */
   lastSeenById: Record<string, number>
+  /** Last time the user typed genuine keyboard input into each node (ms epoch, mirror-persisted). */
+  lastUserInputById: Record<string, number>
   /** The terminal node the user is currently focused in (for unread decisions). */
   activeId: string | null
   setActive(id: string, active: boolean): void
@@ -318,6 +320,8 @@ export interface AgentStatusStore {
    * (`agent:unread-clear`): it must NOT re-ack, or host→renderer→ackDone would loop.
    */
   clearUnread(id: string, opts?: { external?: boolean }): void
+  /** Record genuine user keyboard input in a node's terminal (throttled per node, mirror-persisted). */
+  recordUserInput(id: string, now?: number): void
   /** Start (active=true, resets) or stop a /loop, /schedule or /cron indicator. */
   setLoop(
     id: string,
@@ -390,7 +394,8 @@ export interface AgentStatusSession {
 export function createAgentStatusSession(
   persistKey?: string,
   ackDone?: (nodeId: string) => void,
-  markNodeUnread?: (nodeId: string) => void
+  markNodeUnread?: (nodeId: string) => void,
+  recordNodeUserInput?: (nodeId: string) => void
 ): AgentStatusSession {
   if (persistKey === KEY) migrateLegacyKey()
 
@@ -483,6 +488,7 @@ export function createAgentStatusSession(
   const store = create<AgentStatusStore>((set) => ({
     byId: load(),
     lastSeenById: {},
+    lastUserInputById: {},
     activeId: null,
 
     setActive: (id, active) =>
@@ -738,6 +744,7 @@ export function createAgentStatusSession(
         // every node header for nothing (and seeding twice would never settle).
         let byId: Record<string, AgentNodeStatus> | null = null
         let lastSeenById: Record<string, number> | null = null
+        let lastUserInputById: Record<string, number> | null = null
         for (const [id, entry] of Object.entries(snapshot?.nodes ?? {})) {
           if (
             typeof entry?.lastSeenAt === 'number' &&
@@ -746,6 +753,14 @@ export function createAgentStatusSession(
           ) {
             lastSeenById = lastSeenById ?? { ...s.lastSeenById }
             lastSeenById[id] = entry.lastSeenAt
+          }
+          if (
+            typeof entry?.lastUserInputAt === 'number' &&
+            Number.isFinite(entry.lastUserInputAt) &&
+            (s.lastUserInputById[id] ?? 0) < entry.lastUserInputAt
+          ) {
+            lastUserInputById = lastUserInputById ?? { ...s.lastUserInputById }
+            lastUserInputById[id] = entry.lastUserInputAt
           }
           // A missing state is UNKNOWN unless a session start established idle. Older settled
           // states remain useful and display their age; only stale working is skipped.
@@ -792,10 +807,11 @@ export function createAgentStatusSession(
         // No save(): `state` and its clocks stay transient (see the module docblock). The seed's
         // source — the mirror — is what survives a restart; a copy on disk here would be a second,
         // staler one.
-        if (!byId && !lastSeenById) return s
+        if (!byId && !lastSeenById && !lastUserInputById) return s
         return {
           ...(byId ? { byId } : {}),
-          ...(lastSeenById ? { lastSeenById } : {})
+          ...(lastSeenById ? { lastSeenById } : {}),
+          ...(lastUserInputById ? { lastUserInputById } : {})
         }
       }),
 
@@ -927,6 +943,15 @@ export function createAgentStatusSession(
         }
       }),
 
+    recordUserInput: (id, now = Date.now()) =>
+      set((s) => {
+        const prev = s.lastUserInputById[id]
+        // Throttle to at most once every 5s per node so rapid typing never spams IPC or re-renders.
+        if (prev !== undefined && now - prev < 5_000) return s
+        recordNodeUserInput?.(id)
+        return { lastUserInputById: { ...s.lastUserInputById, [id]: now } }
+      }),
+
     setLoop: (id, active, kind = 'loop', opts) =>
       set((s) => {
         const prev = s.byId[id] ?? EMPTY
@@ -1034,7 +1059,8 @@ export function agentStatusForApi(api: NodeTerminalApi): AgentStatusSession {
   const session = createAgentStatusSession(
     undefined,
     api ? (id) => api.ackDone(id) : undefined,
-    api ? (id) => api.markNodeUnread?.(id) : undefined
+    api ? (id) => api.markNodeUnread?.(id) : undefined,
+    api ? (id) => api.recordNodeUserInput?.(id) : undefined
   )
   if (api) instanceByApi.set(api, session)
   return session
@@ -1058,6 +1084,9 @@ const defaultAgentStatus = createAgentStatusSession(
   },
   (id) => {
     if (typeof window !== 'undefined') window.nodeTerminal?.markNodeUnread?.(id)
+  },
+  (id) => {
+    if (typeof window !== 'undefined') window.nodeTerminal?.recordNodeUserInput?.(id)
   }
 )
 export { defaultAgentStatus }

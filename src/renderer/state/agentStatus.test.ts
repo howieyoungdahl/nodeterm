@@ -311,6 +311,36 @@ describe('clearUnread — cross-surface ack vs. external (host-driven) clear', (
     store.getState().setAntigravityPanes([{ nodeId: 'agy-1', turn: 'working', turnUpdatedAt: t0 + 30_000 }], t0 + 31_000)
     expect(store.getState().byId['agy-1']?.unread).toBe(false)
   })
+
+  it('recordUserInput stamps lastUserInputById, throttles host calls, and seedFromSnapshot restores lastUserInputAt', () => {
+    const hostCalls: string[] = []
+    const { store } = createAgentStatusSession(undefined, undefined, undefined, (id) => hostCalls.push(id))
+    const t0 = 1_700_000_000_000
+
+    store.getState().recordUserInput('worker-1', t0)
+    expect(store.getState().lastUserInputById['worker-1']).toBe(t0)
+    expect(hostCalls).toEqual(['worker-1'])
+
+    // Typing again within the 5s throttle window does not spam the host IPC or re-allocate state.
+    store.getState().recordUserInput('worker-1', t0 + 2_000)
+    expect(store.getState().lastUserInputById['worker-1']).toBe(t0)
+    expect(hostCalls).toEqual(['worker-1'])
+
+    // Typing after the throttle window refreshes timestamp and notifies host.
+    store.getState().recordUserInput('worker-1', t0 + 6_000)
+    expect(store.getState().lastUserInputById['worker-1']).toBe(t0 + 6_000)
+    expect(hostCalls).toEqual(['worker-1', 'worker-1'])
+
+    // seedFromSnapshot merges lastUserInputAt without inventing byId hook state.
+    store.getState().seedFromSnapshot({
+      takenAt: t0 + 10_000,
+      nodes: {
+        'worker-2': { updatedAt: t0 + 9_000, lastUserInputAt: t0 + 8_000 }
+      }
+    }, t0 + 10_000)
+    expect(store.getState().byId['worker-2']).toBeUndefined()
+    expect(store.getState().lastUserInputById['worker-2']).toBe(t0 + 8_000)
+  })
 })
 
 describe('the verified evidence for a transition', () => {

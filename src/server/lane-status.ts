@@ -37,6 +37,13 @@ function laneRow(row: Record<string, unknown>, node: string): LaneStatusRow {
     ...pickText(row, ['reason', 'waiting_on', 'model', 'area', 'next', 'seen_at', 'reply_summary', 'reply_quote', 'turn_ended_at'])
   }
   if (typeof row.needs_person === 'boolean') result.needs_person = row.needs_person
+  if (typeof row.person_prompt === 'boolean') result.person_prompt = row.person_prompt
+  if (
+    (typeof row.parent === 'string' && row.parent.trim().length > 0) ||
+    (typeof row.opened_by === 'string' && row.opened_by.trim().length > 0)
+  ) {
+    result.agent_opened = true
+  }
   if (typeof row.unseen === 'boolean') result.unseen = row.unseen
   if (typeof row.unseen_pinned === 'boolean') result.unseen_pinned = row.unseen_pinned
   if (Array.isArray(row.asks)) {

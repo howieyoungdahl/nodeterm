@@ -415,7 +415,87 @@ it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', 
     act(() => {
       useExternalBoard.setState(previousBoard)
       useProjects.setState({ activeProjectId: previousProject })
-      useAgentStatus.setState({ byId: {}, lastSeenById: {} })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+      useViewMode.setState({ laneOriginByProject: {} })
+    })
+  }
+})
+
+it('filters Lanes Columns and Lights by card origin (All, Typed by me, Agent-started)', () => {
+  const project = 'lanes-origin-test'
+  const previousBoard = useExternalBoard.getState()
+  const previousProject = useProjects.getState().activeProjectId
+  const previousOrigin = useViewMode.getState().laneOriginByProject
+  const board: ProjectKanban = { columns: [], assignments: [] }
+  const sessions: KanbanSession[] = [
+    { ...session('manual-card'), kind: 'terminal' },
+    { ...session('agent-worker'), kind: 'terminal', agentCreated: true },
+    { ...session('agent-stepped-in'), kind: 'terminal', agentCreated: true },
+    { ...session('recorder-opened'), kind: 'terminal' }
+  ]
+  const pickOrigin = (label: string) => act(() => {
+    const btn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Lane origin"] button')]
+      .find((b) => b.textContent === label)!
+    btn.click()
+  })
+  const pickLaneView = (label: string) => act(() => {
+    const btn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Lanes view"] button')]
+      .find((b) => b.textContent === label)!
+    btn.click()
+  })
+  try {
+    act(() => {
+      useProjects.setState({ activeProjectId: project })
+      useViewMode.setState({ laneOriginByProject: {} })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+      useExternalBoard.setState({
+        project,
+        available: true,
+        laneStatusConfigured: true,
+        reading: false,
+        laneStatus: {
+          collected_at: '2026-12-03T12:00:00Z',
+          rows: [
+            { node: 'manual-card', state: 'working', person_prompt: true },
+            { node: 'agent-worker', state: 'working', agent_opened: true, person_prompt: false },
+            { node: 'agent-stepped-in', state: 'done', agent_opened: true, person_prompt: true },
+            { node: 'recorder-opened', state: 'waiting', agent_opened: true, person_prompt: false }
+          ]
+        }
+      })
+      root.render(<KanbanView {...props} sessions={sessions} board={board} onChange={noop} />)
+    })
+
+    expect(titles().sort()).toEqual(['agent-stepped-in', 'agent-worker', 'manual-card', 'recorder-opened'])
+
+    pickOrigin('Typed by me')
+    expect(titles().sort()).toEqual(['agent-stepped-in', 'manual-card'])
+    expect(useViewMode.getState().laneOriginByProject[project]).toBe('typed')
+
+    // Lights view shares the same origin filter.
+    pickLaneView('Lights')
+    const lightLabels = () => [...host.querySelectorAll<HTMLButtonElement>('.lane-lights__node')].map((el) => el.textContent).sort()
+    expect(lightLabels()).toEqual(['agent-stepped-in', 'manual-card'])
+
+    // Typing into an agent-started card makes it appear under Typed by me too.
+    act(() => {
+      useAgentStatus.getState().recordUserInput('agent-worker', Date.parse('2026-12-03T12:01:00Z'))
+    })
+    expect(lightLabels()).toEqual(['agent-stepped-in', 'agent-worker', 'manual-card'])
+
+    pickLaneView('Columns')
+    pickOrigin('Agent-started')
+    expect(titles().sort()).toEqual(['agent-stepped-in', 'agent-worker', 'recorder-opened'])
+    expect(useViewMode.getState().laneOriginByProject[project]).toBe('agent')
+
+    pickOrigin('All')
+    expect(titles().sort()).toEqual(['agent-stepped-in', 'agent-worker', 'manual-card', 'recorder-opened'])
+  } finally {
+    act(() => {
+      useExternalBoard.setState(previousBoard)
+      useProjects.setState({ activeProjectId: previousProject })
+      useViewMode.setState({ laneOriginByProject: previousOrigin })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
     })
   }
 })

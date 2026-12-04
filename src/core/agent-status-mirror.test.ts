@@ -20,6 +20,7 @@ import {
   clearNode,
   ackDone,
   recordNodeSeen,
+  recordNodeUserInput,
   markNodeUnread,
   flush,
   initAgentStatusMirror,
@@ -2676,5 +2677,20 @@ describe('lastSeenAt persistence across hook and non-hook nodes', () => {
     expect(saved.nodes.n1?.lastSeenAt).toBeUndefined()
     const latestDone = [...(saved.inbox?.events ?? [])].reverse().find((e) => e.nodeId === 'n1' && e.kind === 'done')
     expect(latestDone?.resolved).toBe(false)
+  })
+
+  it('stamps lastUserInputAt via recordNodeUserInput, includes it in snapshots, persists, and restores', async () => {
+    const typedAt = Date.now() - 4_000
+    recordNodeUserInput('typed-pane', typedAt)
+    expect(mirrorEntry('typed-pane')?.lastUserInputAt).toBe(typedAt)
+    expect(agentStatusSnapshot(typedAt + 1_000).nodes['typed-pane']?.lastUserInputAt).toBe(typedAt)
+
+    await flush()
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as MirrorFile
+    expect(saved.nodes['typed-pane']?.lastUserInputAt).toBe(typedAt)
+
+    _resetForTest()
+    initAgentStatusMirror(file)
+    expect(mirrorEntry('typed-pane')?.lastUserInputAt).toBe(typedAt)
   })
 })

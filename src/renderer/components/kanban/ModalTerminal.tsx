@@ -10,9 +10,10 @@ import { readsClaudeTranscript } from '../../lib/transcriptGates'
 import { liveProjectJumpTarget } from '../../lib/projectJump'
 import { terminalChordBubbles, terminalShortcutPolicy } from '../../lib/keybindingOverrides'
 import { FindBar } from '../FindBar'
-import { useAgentStatus } from '../../state/agentStatus'
 import { useProjects } from '../../state/projects'
 import { useSession } from '../../session/session'
+import { useAgentStatus } from '../../state/agentStatus'
+import { isUserTerminalInput } from '../../lib/unseenStatus'
 import { useSettings } from '../../state/settings'
 import { useTerminalSearch } from '../../terminal/useTerminalSearch'
 import { LocalTransport } from '../../terminal/local-transport'
@@ -349,7 +350,14 @@ export function ModalTerminal({ nodeId, spawn, searchOpen, onCloseSearch }: Moda
         cleanups.push(
           transport.onSize(res.sessionId, (size) => term.resize(size.cols, size.rows))
         )
-      term.onData((d) => sessionId && transport.write(sessionId, d))
+      term.onData((d) => {
+        const isFocused =
+          typeof document !== 'undefined' && !!term.textarea && document.activeElement === term.textarea
+        if (isFocused && isUserTerminalInput(d)) {
+          useAgentStatus.getState().recordUserInput(nodeId)
+        }
+        if (sessionId) transport.write(sessionId, d)
+      })
       // DELIBERATELY omitted vs. TerminalNode: no flow-control pause (transport.setFlow) and no
       // onResync handler. The pty's pacing/backpressure comes from the canvas node's client — the
       // modal is a transient, always-on-top second view and never drives the shared session's flow.

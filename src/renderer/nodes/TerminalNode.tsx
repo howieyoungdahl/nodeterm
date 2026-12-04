@@ -3128,6 +3128,7 @@ export function TerminalNode({
               document.activeElement === term.textarea
             if (isFocusedTerminal && isCanvasTerminalVisible() && isUserTerminalInput(input)) {
               markSeenNowRef.current(true)
+              useAgentStatus.getState().recordUserInput(id)
             }
             // Lone Esc / Ctrl-C while the agent works: Claude Code fires NO hook on a user
             // interrupt, so probe the cancelled turn (still-silent working → done). Exact
