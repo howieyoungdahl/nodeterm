@@ -8,7 +8,7 @@ import { OrganizationBadge } from '../components/OrganizationBadge'
 import { AntigravityModelChip } from '../components/AntigravityModelChip'
 import { TaskPlanningBadge } from '../components/TaskPlanningBadge'
 import { taskDisplayTitle, useExternalBoard, useProjectTaskLink } from '../state/externalTaskBoard'
-import { isNodeUnread } from '../lib/unseenStatus'
+import { isNodeUnread, isUserTerminalInput } from '../lib/unseenStatus'
 import {
   Handle,
   NodeResizer,
@@ -1170,6 +1170,7 @@ export function TerminalNode({
   const dwellSeenRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const hoverSeenRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const draggedWhileSelectedRef = useRef(false)
+  const selectedAtMountRef = useRef(selected)
   const lastInteractionSeenRef = useRef(0)
   const [showColors, setShowColors] = useState(false)
   const [armed, setArmed] = useState(true)
@@ -1500,6 +1501,10 @@ export function TerminalNode({
       hoverSeenRef.current = null
     }
   }
+  const isCanvasTerminalVisible = (): boolean =>
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible' &&
+    !isKanbanOpen(useProjects.getState().activeProjectId ?? '')
   const markSeenNow = (throttledIfRead = false) => {
     cancelDwellSeen()
     const now = Date.now()
@@ -3113,9 +3118,17 @@ export function TerminalNode({
         )
         cleanups.push(
           term.onData((input) => {
-            // Direct typing in the terminal immediately marks any unread reply seen and keeps
-            // lastSeenAt fresh across hook and non-hook agents alike.
-            markSeenNowRef.current(true)
+            // Direct typing in a focused, visible terminal immediately marks any unread reply seen
+            // and keeps lastSeenAt fresh across hook and non-hook agents alike. Never mark seen
+            // from xterm protocol replies (DA/CPR/OSC/focus) or unfocused terminals attaching on
+            // page reload, or while the full-screen board overlay hides the canvas.
+            const isFocusedTerminal =
+              typeof document !== 'undefined' &&
+              !!term.textarea &&
+              document.activeElement === term.textarea
+            if (isFocusedTerminal && isCanvasTerminalVisible() && isUserTerminalInput(input)) {
+              markSeenNowRef.current(true)
+            }
             // Lone Esc / Ctrl-C while the agent works: Claude Code fires NO hook on a user
             // interrupt, so probe the cancelled turn (still-silent working → done). Exact
             // match — arrow keys etc. arrive as multi-byte \x1b[… sequences.
@@ -4195,6 +4208,7 @@ export function TerminalNode({
    */
   const enterNow = (clearRead = true) => {
     if (dwellRef.current) clearTimeout(dwellRef.current)
+    selectedAtMountRef.current = false
     setArmed(false)
     termRef.current?.focus()
     useAgentStatus.getState().setActive(id, true)
@@ -4234,7 +4248,7 @@ export function TerminalNode({
       if (hoverSeenRef.current) clearTimeout(hoverSeenRef.current)
       hoverSeenRef.current = setTimeout(() => {
         hoverSeenRef.current = null
-        markSeenNow()
+        if (isCanvasTerminalVisible()) markSeenNow()
       }, 2000)
       // "I am working in this node" — the same signal the agent-status active flag uses, i.e. the
       // dwell has elapsed and the terminal actually took the keyboard (a mouse merely passing over
@@ -4360,6 +4374,7 @@ export function TerminalNode({
     term.focus()
     term.paste(paths.join(' ') + ' ')
     useAgentStatus.getState().setActive(id, true)
+    if (isCanvasTerminalVisible()) markSeenNowRef.current(true)
     presence.reportFocus(id)
   }
 
@@ -4389,7 +4404,10 @@ export function TerminalNode({
     // Deliberately NOT prevented/stopped — there is no text for xterm to paste either way, so a
     // clipboard that turns out to hold no image is left exactly as the no-op it already was, and
     // an ordinary text paste never reaches this branch at all.
-    if (pasteHasText(e.clipboardData)) return
+    if (pasteHasText(e.clipboardData)) {
+      if (isCanvasTerminalVisible()) markSeenNowRef.current(true)
+      return
+    }
     void clipboardImages().then((images) => {
       if (images.length) void insertFiles(images, { raiseWindow: false })
     })
@@ -4426,10 +4444,19 @@ export function TerminalNode({
   }
 
   // Dwell guard: wait ~2000ms of sustained non-dragging selection before auto-clearing unread and
-  // stamping lastSeenAt, so quick drag-clicks never accidentally clear unread replies.
+  // stamping lastSeenAt, so quick drag-clicks never accidentally clear unread replies. Persisted
+  // selection on page reload, hidden tabs, and nodes covered by the full-screen board never auto-read.
   useEffect(() => {
     if (!selected) {
+      selectedAtMountRef.current = false
       draggedWhileSelectedRef.current = false
+      if (dwellSeenRef.current) {
+        clearTimeout(dwellSeenRef.current)
+        dwellSeenRef.current = null
+      }
+      return
+    }
+    if (boardOpen || selectedAtMountRef.current) {
       if (dwellSeenRef.current) {
         clearTimeout(dwellSeenRef.current)
         dwellSeenRef.current = null
@@ -4447,7 +4474,7 @@ export function TerminalNode({
     if (draggedWhileSelectedRef.current) return
     dwellSeenRef.current = setTimeout(() => {
       dwellSeenRef.current = null
-      markSeenNow()
+      if (isCanvasTerminalVisible()) markSeenNow()
     }, 2000)
     return () => {
       if (dwellSeenRef.current) {
@@ -4456,7 +4483,7 @@ export function TerminalNode({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, dragging, id])
+  }, [selected, dragging, boardOpen, id])
 
   // Keep the node title in sync with the agent session's display name — the name shown in
   // `/resume` (`/rename` name, else auto name). This is the authoritative source: `/rename` doesn't
@@ -4893,7 +4920,7 @@ export function TerminalNode({
             onClick={(e) => {
               e.stopPropagation()
               cancelDwellSeen()
-              useAgentStatus.getState().markUnread(id)
+              useAgentStatus.getState().markUnread(id, { clearSeen: true })
             }}
           >
             Keep unread
@@ -5035,7 +5062,9 @@ export function TerminalNode({
         className={`term-node__body${dropping ? ' dropping' : ''}`}
         onMouseEnter={onBodyEnter}
         onMouseLeave={onBodyLeave}
-        onWheelCapture={() => markSeenNow(true)}
+        onWheelCapture={() => {
+          if (isCanvasTerminalVisible()) markSeenNow(true)
+        }}
         onDragOver={onBodyDragOver}
         onDragLeave={onBodyDragLeave}
         onDrop={onBodyDrop}

@@ -10718,7 +10718,10 @@ export function Canvas() {
         // Unread unless the user is actively in this node's terminal (focused window +
         // this node is the active terminal). So a finish while you're in another terminal,
         // or with nothing focused, still flags unread.
-        const watching = document.hasFocus() && cs.activeId === e.nodeId
+        const kanbanOpenNow = isKanbanOpen(useProjects.getState().activeProjectId ?? '')
+        const watching =
+          document.hasFocus() &&
+          (kanbanOpenNow ? kanbanModalNodeRef.current === e.nodeId : cs.activeId === e.nodeId)
         if (!watching) cs.markUnread(e.nodeId)
         // Watched it finish? Then it is already read. Nothing marks it unread in this branch, so
         // without an explicit ack there would never BE a read signal — and the notch capsule's

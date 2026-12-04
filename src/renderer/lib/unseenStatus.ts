@@ -59,3 +59,23 @@ export function isNodeUnread(
   if (status?.unread) return true
   return isLaneRowUnseen(row, lastSeenAt, collectedAt)
 }
+
+/**
+ * Matches automatic terminal-emulator protocol replies emitted by xterm via `onData` when
+ * attaching to a PTY or answering terminal queries (DA1/DA2/DA3, CPR/DSR, DECRPM, XTWINOPS,
+ * focus in/out reports, kitty keyboard query replies, mouse tracking reports, and OSC/DCS/APC
+ * replies). These must never count as user typing when tracking whether a pane has been read.
+ */
+const TERMINAL_PROTOCOL_REPLY_RE =
+  // eslint-disable-next-line no-control-regex
+  /^(?:\x1b\[(?:[?>=][0-9;]*c|\??[0-9;]*[Rn]|\??[0-9;]*\$y|[0-9;]*t|[IO]|\?[0-9;]*u|<[0-9;]*[Mm]|M[\s\S]{3})|\x1b\][0-9]+;[\s\S]*?(?:\x07|\x1b\\)|\x1bP[\s\S]*?\x1b\\|\x1b_[\s\S]*?\x1b\\)+/
+
+/**
+ * True when an xterm `onData` payload contains genuine user input rather than empty data or
+ * terminal protocol replies emitted automatically during attach/scrollback/query handling.
+ */
+export function isUserTerminalInput(data: string): boolean {
+  if (!data) return false
+  const remainder = data.replace(TERMINAL_PROTOCOL_REPLY_RE, '')
+  return remainder.length > 0
+}

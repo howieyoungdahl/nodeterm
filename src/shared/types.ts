@@ -3286,6 +3286,9 @@ export interface NodeTerminalApi {
    *  paired phone dismisses its lingering DONE Live Activity. Fire-and-forget; no-op if the node has
    *  no unresolved done event. */
   ackDone(nodeId: string): void
+  /** Notify the core that the user explicitly marked a node Keep unread. Clears persisted
+   *  `lastSeenAt` so reloads and external lane status stay unread. Fire-and-forget. */
+  markNodeUnread?(nodeId: string): void
   /** Fires when the host swept a phone read-ack (`~/.nodeterm/acks/<nodeId>.seen`) for a finished
    *  session: the renderer should drop the node's unread flag WITHOUT re-acking (call
    *  `clearUnread(id, { external: true })`, so it does not loop back into `ackDone`). Arg is the

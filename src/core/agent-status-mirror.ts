@@ -2101,15 +2101,30 @@ export function recordNodeSeen(nodeId: string, ts?: number): void {
 
 /**
  * Clear a node's seen watermark so an explicit keep-unread action is reflected in the mirror.
+ * Also reopens the newest resolved `done` inbox event for that node (without re-firing live
+ * activity push) so readers inspecting inbox resolution agree with the explicit keep-unread.
  */
 export function markNodeUnread(nodeId: string): void {
   if (!nodeId) return
+  let changed = false
   const prev = state.get(nodeId)
-  if (!prev || prev.lastSeenAt === undefined) return
-  const next = { ...prev }
-  delete next.lastSeenAt
-  state.set(nodeId, next)
-  scheduleWrite()
+  if (prev && prev.lastSeenAt !== undefined) {
+    const next = { ...prev }
+    delete next.lastSeenAt
+    state.set(nodeId, next)
+    changed = true
+  }
+  for (let i = inboxEvents.length - 1; i >= 0; i -= 1) {
+    const e = inboxEvents[i]
+    if (e.nodeId === nodeId && e.kind === 'done') {
+      if (e.resolved) {
+        e.resolved = false
+        changed = true
+      }
+      break
+    }
+  }
+  if (changed) scheduleWrite()
 }
 
 export function ackDone(nodeId: string): void {

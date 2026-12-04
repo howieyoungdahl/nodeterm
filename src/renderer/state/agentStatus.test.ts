@@ -273,6 +273,25 @@ describe('clearUnread — cross-surface ack vs. external (host-driven) clear', (
     expect(store.getState().byId['hook-1']?.state).toBe('done')
     expect(store.getState().lastSeenById['hook-1']).toBe(now - 2_000)
   })
+
+  it('markUnread with clearSeen drops lastSeenById and notifies host markNodeUnread', () => {
+    const markedUnread: string[] = []
+    const { store } = createAgentStatusSession(undefined, undefined, (id) => markedUnread.push(id))
+    store.getState().clearUnread('n1')
+    expect(store.getState().lastSeenById['n1']).toEqual(expect.any(Number))
+
+    // Passive markUnread (new turn finishing) leaves host callback alone
+    store.getState().markUnread('n1')
+    expect(store.getState().byId['n1']?.unread).toBe(true)
+    expect(markedUnread).toEqual([])
+    expect(store.getState().lastSeenById['n1']).toEqual(expect.any(Number))
+
+    // Explicit Keep unread clears lastSeenById and notifies host mirror
+    store.getState().markUnread('n1', { clearSeen: true })
+    expect(store.getState().byId['n1']?.unread).toBe(true)
+    expect(store.getState().lastSeenById['n1']).toBeUndefined()
+    expect(markedUnread).toEqual(['n1'])
+  })
 })
 
 describe('the verified evidence for a transition', () => {

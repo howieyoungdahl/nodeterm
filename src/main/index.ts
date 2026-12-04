@@ -147,6 +147,7 @@ import {
   flush as flushAgentStatusMirror,
   recordAgentEvent,
   ackDone,
+  markNodeUnread,
   registerAgentStatusSnapshotIpc,
   recordRawToolEvent,
   recordContextUsage,
@@ -2436,6 +2437,9 @@ app.whenReady().then(async () => {
   // its lingering DONE Live Activity. Fire-and-forget; the mirror no-ops with no unresolved done.
   corePlatform.handle(IPC.agentAckDone, (nodeId: string) => {
     ackDone(nodeId)
+  })
+  corePlatform.handle(IPC.agentMarkUnread, (nodeId: string) => {
+    markNodeUnread(nodeId)
   })
   // Last-known status for every node the mirror can still speak for — a PULL seed so a freshly
   // (re)loaded renderer paints badges before the next hook event. The mirror restores its map at

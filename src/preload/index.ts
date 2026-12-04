@@ -750,6 +750,9 @@ const api: NodeTerminalApi = {
   ackDone: (nodeId) => {
     void ipcRenderer.invoke(IPC.agentAckDone, nodeId)
   },
+  markNodeUnread: (nodeId) => {
+    void ipcRenderer.invoke(IPC.agentMarkUnread, nodeId)
+  },
   onUnreadClear: (listener) => {
     const handler = (_e: unknown, nodeId: string) => listener(nodeId)
     ipcRenderer.on(IPC.agentUnreadClear, handler)

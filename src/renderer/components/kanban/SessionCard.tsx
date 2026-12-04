@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import type { KanbanCardMeta, KanbanLabel, KanbanPriority } from '@shared/types'
 import { useAgentStatus } from '../../state/agentStatus'
+import { useContextWindow } from '../../state/contextWindow'
 import { AccountChip, useAccountChip } from '../AccountChip'
 import { ContextMeter } from '../ContextMeter'
 import { LabelChips } from './LabelChips'
@@ -114,6 +115,17 @@ export const SessionCard = memo(function SessionCard({
     status?.state !== 'waiting' &&
     status?.state !== 'blocked'
   const meterSessionId = hookMeterSessionId(status)
+  const meterShowsModel = useContextWindow((s) =>
+    meterSessionId ? !!s.bySessionId[meterSessionId]?.model : false
+  )
+  const agUsageKey = status?.antigravity?.active ? status.antigravity.usageKey : undefined
+  const agMeterShowsModel = useContextWindow((s) =>
+    agUsageKey ? !!s.bySessionId[agUsageKey]?.model : false
+  )
+  const modelAlreadyShown =
+    meterShowsModel ||
+    agMeterShowsModel ||
+    (!!status?.antigravity?.active && !!status.antigravity.modelLabel)
   const hasDetail =
     !!meterSessionId || !!sessionLabel || !!accountChip || stickyPreview.includes('\n')
   return (
@@ -170,6 +182,24 @@ export const SessionCard = memo(function SessionCard({
       }}
       title="Open card"
     >
+      {isUnread && (
+        <div className="kanban-card__unread-group">
+          <span className="kanban-card__unread" title="Unread reply">UNREAD</span>
+          <button
+            type="button"
+            className="kanban-card__mark-seen"
+            title="Mark seen"
+            aria-label={`Mark ${titleFor(session)} seen`}
+            draggable={false}
+            onClick={(e) => {
+              e.stopPropagation()
+              useAgentStatus.getState().clearUnread(session.id)
+            }}
+          >
+            ✓
+          </button>
+        </div>
+      )}
       <div className="kanban-card__row">
         <span className="kanban-card__nodedot" style={{ background: session.color }} />
         <button type="button" className="kanban-card__title" onClick={e => {
@@ -178,24 +208,6 @@ export const SessionCard = memo(function SessionCard({
         }}>{titleFor(session)}</button>
         {session.kind === 'sticky' && <span className="kanban-card__kind">note</span>}
         {session.kind === 'browser' && <span className="kanban-card__kind">web</span>}
-        {isUnread && (
-          <span className="kanban-card__unread-group">
-            <span className="kanban-card__unread" title="Unread reply">UNREAD</span>
-            <button
-              type="button"
-              className="kanban-card__mark-seen"
-              title="Mark seen"
-              aria-label={`Mark ${titleFor(session)} seen`}
-              draggable={false}
-              onClick={(e) => {
-                e.stopPropagation()
-                useAgentStatus.getState().clearUnread(session.id)
-              }}
-            >
-              ✓
-            </button>
-          </span>
-        )}
       </div>
       {session.kind === 'terminal' && <div className="kanban-card__metarow">
         {externalBoard && linkedTask && <a className="kanban-card__task" href={taskBoardHref(externalBoard, linkedTask.task)}
@@ -288,7 +300,7 @@ export const SessionCard = memo(function SessionCard({
           )}
         </div>
       )}
-      {laneModel && <div className="kanban-card__lane-model" title={laneModel}>{laneModel}</div>}
+      {laneModel && !modelAlreadyShown && <div className="kanban-card__lane-model" title={laneModel}>{laneModel}</div>}
       {laneSummary && <div className="kanban-card__lane-summary" title={laneSummary}>{laneSummary}</div>}
     </div>
   )
