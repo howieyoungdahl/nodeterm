@@ -81,6 +81,7 @@ function buildSections(dictationChord: string): { title: string; rows: Row[] }[]
         ...cmd('node.focusRight', 'Focus the node to the right'),
         ...cmd('node.focusUp', 'Focus the node above'),
         ...cmd('node.focusDown', 'Focus the node below'),
+        ...cmd('node.nextAttention', 'Jump to next attention item'),
         { keys: ['Right-click'], label: 'Actions menu (empty space or node)' },
         { keys: ['Left-drag'], label: 'Box-select (touch to select)' },
         { keys: ['Middle / Right-drag'], label: 'Pan the canvas' },

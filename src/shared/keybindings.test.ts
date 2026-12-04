@@ -141,6 +141,8 @@ describe('registry invariants', () => {
         darwin: ['Cmd+ArrowUp'], other: ['Ctrl+Shift+ArrowUp'], allowInTerminal: true },
       { id: 'node.focusDown', title: 'Focus node below', group: 'Nodes', scope: 'canvas',
         darwin: ['Cmd+ArrowDown'], other: ['Ctrl+Shift+ArrowDown'], allowInTerminal: true },
+      { id: 'node.nextAttention', title: 'Jump to next attention item', group: 'Nodes', scope: 'canvas',
+        darwin: ['Alt+N'], other: ['Alt+N'], allowInTerminal: true },
       { id: 'node.maximize', title: 'Maximize / restore node', group: 'Nodes', scope: 'canvas',
         darwin: ['Cmd+Shift+Enter'], other: ['Cmd+Shift+Enter'], allowInTerminal: true },
       { id: 'node.zoneLeft', title: 'Snap node to left half', group: 'Nodes', scope: 'canvas',

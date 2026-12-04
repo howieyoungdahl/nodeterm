@@ -230,7 +230,7 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
     expect(host.querySelectorAll('[data-node-id="helper"]')).toHaveLength(1)
     // No catch-all column. An agent the recorder cannot see goes by its own badge, and says its detail is missing.
     expect([...host.querySelectorAll('.kanban-board__columns--lanes .kanban-col')].map(column => column.getAttribute('aria-label'))).toEqual(
-      ['Working', 'Needs you', 'Your turn', 'Waiting', 'Parked', 'Replaced', 'Stopped'])
+      ['Working', 'Needs you', 'Unseen replies', 'Your turn', 'Waiting', 'Parked', 'Replaced', 'Stopped'])
     // Stopped counts the cards the recorder knows no reason for; an agent it has not listed yet is not one.
     expect(host.querySelector('.kanban-col__unexplained')).toBeNull()
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
@@ -314,8 +314,65 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
       useExternalBoard.setState(previousBoard)
       useProjects.setState({ activeProjectId: previousProject })
       useViewMode.setState({ kanbanColumnsByProject: previousView })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {} })
     })
     vi.unstubAllGlobals()
-    useAgentStatus.setState({ byId: {} })
+  }
+})
+
+it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', () => {
+  const project = 'lanes-unseen-test'
+  const previousBoard = useExternalBoard.getState()
+  const previousProject = useProjects.getState().activeProjectId
+  const board: ProjectKanban = { columns: [], assignments: [] }
+  const sessions = [
+    { ...session('older'), kind: 'terminal' as const },
+    { ...session('newer'), kind: 'terminal' as const }
+  ]
+  const onModalNodeChange = vi.fn()
+  try {
+    act(() => {
+      useProjects.setState({ activeProjectId: project })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {} })
+      useExternalBoard.setState({
+        project,
+        available: true,
+        laneStatusConfigured: true,
+        reading: false,
+        laneStatus: {
+          collected_at: '2026-12-03T12:00:00Z',
+          rows: [
+            { node: 'older', state: 'done', unseen: true, reply_summary: 'Older reply', turn_ended_at: '2026-12-03T11:00:00Z' },
+            { node: 'newer', state: 'idle', unseen: true, reply_summary: 'Newer reply', turn_ended_at: '2026-12-03T11:55:00Z' }
+          ]
+        }
+      })
+      root.render(<KanbanView {...props} sessions={sessions} board={board} onChange={noop} onModalNodeChange={onModalNodeChange} />)
+    })
+
+    const unseenCol = host.querySelector('.kanban-col[aria-label="Unseen replies"]')!
+    const unseenIds = [...unseenCol.querySelectorAll('.kanban-card')].map(el => el.getAttribute('data-node-id'))
+    expect(unseenIds).toEqual(['newer', 'older'])
+    const newerCard = unseenCol.querySelector('[data-node-id="newer"]')!
+    expect(newerCard.classList.contains('kanban-card--unread')).toBe(true)
+    expect(newerCard.querySelector('.kanban-card__unread')?.textContent).toBe('UNREAD')
+    expect(newerCard.querySelector('.kanban-card__lane-summary')?.textContent).toBe('Newer reply')
+
+    // Inline mark-seen clears the card immediately without opening the modal.
+    act(() => {
+      newerCard.querySelector<HTMLButtonElement>('.kanban-card__mark-seen')!.click()
+    })
+    expect(onModalNodeChange).not.toHaveBeenCalledWith('newer')
+    const remaining = [...host.querySelectorAll('.kanban-col[aria-label="Unseen replies"] .kanban-card')].map(
+      el => el.getAttribute('data-node-id')
+    )
+    expect(remaining).toEqual(['older'])
+    expect(host.querySelector('[data-node-id="newer"]')?.classList.contains('kanban-card--unread')).toBe(false)
+  } finally {
+    act(() => {
+      useExternalBoard.setState(previousBoard)
+      useProjects.setState({ activeProjectId: previousProject })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {} })
+    })
   }
 })

@@ -46,6 +46,7 @@ export interface GlobalKeyEvent {
   shiftKey: boolean
   altKey: boolean
   key: string
+  code?: string
   defaultPrevented: boolean
   preventDefault(): void
 }

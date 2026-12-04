@@ -19,6 +19,8 @@ import {
   recordContextUsage,
   clearNode,
   ackDone,
+  recordNodeSeen,
+  markNodeUnread,
   flush,
   initAgentStatusMirror,
   setMirrorSettingsProvider,
@@ -2626,5 +2628,51 @@ describe('foreground Antigravity replaces the published hook identity (W-1650)',
     initAgentStatusMirror(file)
     expect(mirrorEntry('n1')).toMatchObject({ agentId: 'claude', sessionId: 'claude-s1' })
     expect(mirrorEntry('n1')?.antigravity).toBeUndefined()
+  })
+})
+
+describe('lastSeenAt persistence across hook and non-hook nodes', () => {
+  let dir: string
+  let file: string
+
+  beforeEach(() => {
+    _resetForTest()
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nt-seen-'))
+    file = path.join(dir, 'agent-status.json')
+    initAgentStatusMirror(file)
+  })
+
+  afterEach(() => {
+    _resetForTest()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('stamps lastSeenAt via ackDone/recordNodeSeen even for nodes with no hook events, persists, and restores', async () => {
+    const seenAt = Date.now() - 10_000
+    recordNodeSeen('non-hook-pane', seenAt)
+    expect(mirrorEntry('non-hook-pane')?.lastSeenAt).toBe(seenAt)
+    expect(agentStatusSnapshot(seenAt + 2_000).nodes['non-hook-pane']?.lastSeenAt).toBe(seenAt)
+
+    await flush()
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as MirrorFile
+    expect(saved.nodes['non-hook-pane']?.lastSeenAt).toBe(seenAt)
+
+    _resetForTest()
+    initAgentStatusMirror(file)
+    expect(mirrorEntry('non-hook-pane')?.lastSeenAt).toBe(seenAt)
+  })
+
+  it('ackDone stamps lastSeenAt alongside resolving done inbox events and markNodeUnread clears it', async () => {
+    recordAgentEvent(ev({ nodeId: 'n1', state: 'working', newTurn: true }))
+    recordAgentEvent(ev({ nodeId: 'n1', state: 'done', lastMessage: 'Finished' }))
+    ackDone('n1')
+    expect(mirrorEntry('n1')?.lastSeenAt).toEqual(expect.any(Number))
+    expect(agentStatusSnapshot().nodes.n1?.lastSeenAt).toEqual(expect.any(Number))
+
+    markNodeUnread('n1')
+    expect(mirrorEntry('n1')?.lastSeenAt).toBeUndefined()
+    await flush()
+    const saved = JSON.parse(fs.readFileSync(file, 'utf-8')) as MirrorFile
+    expect(saved.nodes.n1?.lastSeenAt).toBeUndefined()
   })
 })

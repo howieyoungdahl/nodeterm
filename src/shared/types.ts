@@ -1308,6 +1308,8 @@ export interface AgentStatusSnapshotEntry {
   idleSince?: number
   /** The agent's own clean session end (mirror `endedAt`); only on a stateless entry. */
   endedAt?: number
+  /** When the user last read or acknowledged this node (ms epoch). */
+  lastSeenAt?: number
   agentId?: AgentId
   sessionId?: string
   /** When the mirror last asserted the state or session boundary (ms epoch). */

@@ -34,9 +34,11 @@ function laneRow(row: Record<string, unknown>, node: string): LaneStatusRow {
   const result: LaneStatusRow = {
     node,
     state: state === 'working' || state === 'waiting' || state === 'parked' || state === 'done' ? state : 'idle',
-    ...pickText(row, ['reason', 'waiting_on', 'model', 'area', 'next'])
+    ...pickText(row, ['reason', 'waiting_on', 'model', 'area', 'next', 'seen_at', 'reply_summary', 'reply_quote', 'turn_ended_at'])
   }
   if (typeof row.needs_person === 'boolean') result.needs_person = row.needs_person
+  if (typeof row.unseen === 'boolean') result.unseen = row.unseen
+  if (typeof row.unseen_pinned === 'boolean') result.unseen_pinned = row.unseen_pinned
   if (Array.isArray(row.asks)) {
     const asks: NonNullable<LaneStatusRow['asks']> = []
     for (const value of row.asks) {
@@ -56,6 +58,9 @@ function laneRow(row: Record<string, unknown>, node: string): LaneStatusRow {
   if (turn) {
     const text = record(turn.text)
     result.turn = text ? { text: pickText(text, ['head']) } : {}
+    if (!result.turn_ended_at && typeof turn.ended_at === 'string') {
+      result.turn_ended_at = clip(turn.ended_at)
+    }
   } else if (row.turn === null) result.turn = null
   return result
 }

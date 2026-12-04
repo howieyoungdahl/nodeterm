@@ -187,6 +187,13 @@ import { SpawnTeamDialog } from '../components/SpawnTeamDialog'
 import { conductorPrompt } from '../lib/spawnTeamPrompt'
 import { NotifyConsentDialog } from '../components/NotifyConsentDialog'
 import { SessionsSidebar } from '../components/SessionsSidebar'
+import { AttentionRail } from '../components/AttentionRail'
+import {
+  buildAttentionGroups,
+  nextAttentionNodeId,
+  type AttentionNodeInput
+} from '../lib/attentionRail'
+import { isNodeUnread } from '../lib/unseenStatus'
 import type { SessionNodeInput } from '../lib/sessionList'
 import { liveProjectJumpTarget, projectJumpDigit } from '../lib/projectJump'
 import {
@@ -767,6 +774,12 @@ const tidySeparators = (items: MenuItem[]): MenuItem[] =>
 // internal MiniMap memo so it repaints. Re-render cost is confined to this component.
 function StatusAwareMiniMap({ onNodeDoubleClick }: { onNodeDoubleClick: (node: Node) => void }) {
   const statusById = useAgentStatus((s) => s.byId)
+  const lastSeenById = useAgentStatus((s) => s.lastSeenById)
+  const activeProjectId = useProjects((s) => s.activeProjectId)
+  const laneStatus = useExternalBoard((s) =>
+    s.project === activeProjectId ? s.laneStatus : undefined
+  )
+  const laneRows = useMemo(() => new Map(laneStatus?.rows.map((r) => [r.node, r])), [laneStatus])
   const { setCenter, getZoom } = useReactFlow()
   // React Flow's MiniMap only pans on drag (`pannable`) — a plain click is a no-op unless
   // wired up. `position` arrives already converted to flow coordinates.
@@ -789,32 +802,29 @@ function StatusAwareMiniMap({ onNodeDoubleClick }: { onNodeDoubleClick: (node: N
     [onNodeDoubleClick]
   )
   // Status language matches the canvas glows/badges: amber = working, red = needs you,
-  // clay = unread. The classes below add the minimap-scale glow/pulse (styles.css).
-  //
-  // Unread is CLAY (#d97757) — the agent-hook colour the RUNNING badge and the node's working glow
-  // already use — and not the accent blue it used to be: blue is also the fallback stroke for a
-  // node that carries no colour of its own, so "finished while you were away" was painted the
-  // exact shade as "nothing to report" and vanished into the map.
+  // neon blue = unread. The classes below add the minimap-scale glow/pulse (styles.css).
   const nodeStrokeColor = useCallback(
     (n: Node): string => {
       const st = statusById[n.id]
+      const row = laneRows.get(n.id)
       if (st?.state === 'working') return '#ffd60a'
-      if (st?.state === 'waiting' || st?.state === 'blocked') return '#ff453a'
-      if (st?.unread) return '#d97757'
+      if (st?.state === 'waiting' || st?.state === 'blocked' || (row?.state === 'waiting' && row.needs_person === true)) return '#ff453a'
+      if (isNodeUnread(st, row, laneStatus?.collected_at, lastSeenById[n.id])) return '#00d4ff'
       return (n.data as { color?: string })?.color ?? '#0a84ff'
     },
-    [statusById]
+    [statusById, lastSeenById, laneRows, laneStatus?.collected_at]
   )
   const nodeClassName = useCallback(
     (n: Node): string => {
       if (n.className?.split(' ').includes('canvas-background-session')) return 'canvas-background-session'
       const st = statusById[n.id]
+      const row = laneRows.get(n.id)
       if (st?.state === 'working') return 'mm-working'
-      if (st?.state === 'waiting' || st?.state === 'blocked') return 'mm-attention'
-      if (st?.unread) return 'mm-unread'
+      if (st?.state === 'waiting' || st?.state === 'blocked' || (row?.state === 'waiting' && row.needs_person === true)) return 'mm-attention'
+      if (isNodeUnread(st, row, laneStatus?.collected_at, lastSeenById[n.id])) return 'mm-unread'
       return ''
     },
-    [statusById]
+    [statusById, lastSeenById, laneRows, laneStatus?.collected_at]
   )
   return (
     <MiniMap
@@ -1287,7 +1297,8 @@ export function Canvas() {
   const keepAliveFromRef = useRef<string | null>(null)
   // focusNodeById, for callbacks declared ABOVE its definition (openFile's dedupe focuses the
   // already-open node). Assigned right after the definition, same render-mirror idiom as nodesRef.
-  const focusNodeRef = useRef<(nodeId: string) => void>(() => {})
+  const focusNodeRef = useRef<(nodeId: string, opts?: { deferRead?: boolean }) => void>(() => {})
+  const lastAttentionJumpRef = useRef<string | null>(null)
   // Rolling record of popup-spawned browser nodes (url + source + timestamp) so the deps-[]
   // onBrowserNewWindow effect can dedup repeat opens and rate-cap a flood of window.open calls.
   const browserPopupSpawnsRef = useRef<{ url: string; source: string; t: number }[]>([])
@@ -6815,6 +6826,52 @@ export function Canvas() {
     [placementTargetNode, setNodes, markDirty, getViewport]
   )
 
+  const attentionNodesSig = nodes
+    .filter((n) => (n.type ?? 'terminal') === 'terminal' && !n.data.cleanupArchiveId)
+    .map((n) => `${n.id}\0${n.data.title ?? ''}\0${n.data.titleAuto === false ? '0' : '1'}`)
+    .join('\n')
+  const attentionNodes = useMemo<AttentionNodeInput[]>(
+    () =>
+      nodesRef.current
+        .filter((n) => (n.type ?? 'terminal') === 'terminal' && !n.data.cleanupArchiveId)
+        .map((n) => ({
+          id: n.id,
+          title: (n.data.title as string) || n.id,
+          titleAuto: n.data.titleAuto as boolean | undefined
+        })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [attentionNodesSig]
+  )
+  const focusAttentionNode = useCallback(
+    (nodeId: string) => {
+      lastAttentionJumpRef.current = nodeId
+      focusNodeRef.current(nodeId, { deferRead: true })
+    },
+    []
+  )
+  const jumpToNextAttention = useCallback((): boolean => {
+    const termNodes: AttentionNodeInput[] = nodesRef.current
+      .filter((n) => (n.type ?? 'terminal') === 'terminal' && !n.data.cleanupArchiveId)
+      .map((n) => ({
+        id: n.id,
+        title: (n.data.title as string) || n.id,
+        titleAuto: n.data.titleAuto as boolean | undefined
+      }))
+    const { byId, lastSeenById, activeId } = useAgentStatus.getState()
+    const projId = useProjects.getState().activeProjectId
+    const ext = useExternalBoard.getState()
+    const laneStatus = ext.project === projId ? ext.laneStatus : undefined
+    const tasks = ext.project === projId ? ext.tasks : undefined
+    const { orderedIds } = buildAttentionGroups(termNodes, byId, lastSeenById, laneStatus, tasks)
+    const selectedId = nodesRef.current.find((n) => n.selected)?.id
+    const currentId = selectedId ?? activeId ?? lastAttentionJumpRef.current
+    const nextId = nextAttentionNodeId(orderedIds, currentId)
+    if (!nextId) return false
+    lastAttentionJumpRef.current = nextId
+    focusNodeRef.current(nextId, { deferRead: true })
+    return true
+  }, [])
+
   // ONE window keydown for every registry command + the legacy gestures. The deps live in a
   // ref refreshed each render so the listener is registered once; handlers return whether
   // they claimed the chord (an unavailable surface falls through to the platform).
@@ -6895,6 +6952,7 @@ export function Canvas() {
       'node.focusRight': () => moveNodeFocus('right'),
       'node.focusUp': () => moveNodeFocus('up'),
       'node.focusDown': () => moveNodeFocus('down'),
+      'node.nextAttention': jumpToNextAttention,
       'node.maximize': toggleMaximizeCommand,
       'node.zoneLeft': () => snapNodeToZone('left-half'),
       'node.zoneRight': () => snapNodeToZone('right-half'),
@@ -8013,7 +8071,7 @@ export function Canvas() {
   // Focus a node by id (notification click): select + center it; if it lives in another
   // project, switch there first and let the project-load effect finish the focus.
   const focusNodeById = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, opts?: { deferRead?: boolean }) => {
       const node = nodesRef.current.find((n) => n.id === nodeId)
       if (node) {
         // The board is a full-page overlay: framing the node on the canvas underneath it is
@@ -8022,7 +8080,7 @@ export function Canvas() {
         if (isKanbanOpen(useProjects.getState().activeProjectId)) {
           useViewMode.getState().requestCard(nodeId)
           useAgentStatus.getState().setActive(nodeId, true)
-          useAgentStatus.getState().clearUnread(nodeId)
+          if (!opts?.deferRead) useAgentStatus.getState().clearUnread(nodeId)
           return
         }
         setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === nodeId })))
@@ -8030,11 +8088,10 @@ export function Canvas() {
         // Hand the keyboard to the node's terminal so the user can type immediately — the zoom
         // frames it but does not focus xterm on its own (the pan/hover guard owns that), which is
         // why a sidebar click used to need a second click/hover before typing worked.
-        useTerminalFocus.getState().request(nodeId)
-        // Mark this node as watched and its completion as read. Read state is independent of the
-        // live `done` workflow state, so it remains under Waiting for your response.
+        useTerminalFocus.getState().request(nodeId, { deferRead: opts?.deferRead })
+        // Mark this node as watched and, unless deferred to dwell/interaction, mark read.
         useAgentStatus.getState().setActive(nodeId, true)
-        useAgentStatus.getState().clearUnread(nodeId)
+        if (!opts?.deferRead) useAgentStatus.getState().clearUnread(nodeId)
         return
       }
       const owner = useProjects
@@ -12397,6 +12454,15 @@ export function Canvas() {
               if (node) goToNode(node)
               setResumeProject(null)
             }}
+          />
+        )}
+
+        {!kanbanOpen && hasProjects && !welcomeOpen && (
+          <AttentionRail
+            nodes={attentionNodes}
+            onFocusNode={focusAttentionNode}
+            onJumpNext={jumpToNextAttention}
+            shortcutHint={chipFor('node.nextAttention') || (isMac ? '⌥N' : 'Alt+N')}
           />
         )}
 

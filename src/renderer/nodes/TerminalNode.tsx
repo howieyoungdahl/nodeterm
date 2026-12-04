@@ -7,7 +7,8 @@ import { setTerminalUnavailable } from '../state/terminalAvailability'
 import { OrganizationBadge } from '../components/OrganizationBadge'
 import { AntigravityModelChip } from '../components/AntigravityModelChip'
 import { TaskPlanningBadge } from '../components/TaskPlanningBadge'
-import { taskDisplayTitle, useProjectTaskLink } from '../state/externalTaskBoard'
+import { taskDisplayTitle, useExternalBoard, useProjectTaskLink } from '../state/externalTaskBoard'
+import { isNodeUnread } from '../lib/unseenStatus'
 import {
   Handle,
   NodeResizer,
@@ -1166,6 +1167,10 @@ export function TerminalNode({
   )
   const boardOpenRef = useRef(boardOpen)
   const dwellRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const dwellSeenRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const hoverSeenRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const draggedWhileSelectedRef = useRef(false)
+  const lastInteractionSeenRef = useRef(0)
   const [showColors, setShowColors] = useState(false)
   const [armed, setArmed] = useState(true)
   const [dropping, setDropping] = useState(false)
@@ -1479,6 +1484,33 @@ export function TerminalNode({
     !remoteSession &&
     (data.cwd as string | undefined) !== parentWtPath
   const status = useAgentStatus((s) => s.byId[id])
+  const lastSeenAt = useAgentStatus((s) => s.lastSeenById[id])
+  const laneRow = useExternalBoard((s) => s.laneStatus?.rows.find((r) => r.node === id))
+  const laneCollectedAt = useExternalBoard((s) => s.laneStatus?.collected_at)
+  const isUnread = isNodeUnread(status, laneRow, laneCollectedAt, lastSeenAt)
+  const isUnreadRef = useRef(isUnread)
+  isUnreadRef.current = isUnread
+  const cancelDwellSeen = () => {
+    if (dwellSeenRef.current) {
+      clearTimeout(dwellSeenRef.current)
+      dwellSeenRef.current = null
+    }
+    if (hoverSeenRef.current) {
+      clearTimeout(hoverSeenRef.current)
+      hoverSeenRef.current = null
+    }
+  }
+  const markSeenNow = (throttledIfRead = false) => {
+    cancelDwellSeen()
+    const now = Date.now()
+    if (throttledIfRead && !isUnreadRef.current && now - lastInteractionSeenRef.current < 5000) {
+      return
+    }
+    lastInteractionSeenRef.current = now
+    useAgentStatus.getState().clearUnread(id)
+  }
+  const markSeenNowRef = useRef(markSeenNow)
+  markSeenNowRef.current = markSeenNow
   const linkedTask = useProjectTaskLink(id)?.task
   const displayTitle = taskDisplayTitle(data.title || '', data.titleAuto, linkedTask) || 'Untitled'
   // The node's own glow (`working` / `attention`), off the same derivation the badge shows. No
@@ -3081,6 +3113,9 @@ export function TerminalNode({
         )
         cleanups.push(
           term.onData((input) => {
+            // Direct typing in the terminal immediately marks any unread reply seen and keeps
+            // lastSeenAt fresh across hook and non-hook agents alike.
+            markSeenNowRef.current(true)
             // Lone Esc / Ctrl-C while the agent works: Claude Code fires NO hook on a user
             // interrupt, so probe the cancelled turn (still-silent working → done). Exact
             // match — arrow keys etc. arrive as multi-byte \x1b[… sequences.
@@ -3730,6 +3765,7 @@ export function TerminalNode({
       document.removeEventListener('visibilitychange', onVisibilityChange)
       if (resizeTimer) clearTimeout(resizeTimer)
       if (dwellRef.current) clearTimeout(dwellRef.current)
+      cancelDwellSeen()
       // The offscreen timer is deliberately NOT cleared here: it belongs to the mount-stable
       // observer effect below, reads every input through a ref, and refuses on its own when
       // `offscreenLiveRef` is null. Clearing it on a respawn would drop a window that has been
@@ -4157,12 +4193,12 @@ export function TerminalNode({
    *
    * Split out of `onBodyEnter` so a deliberate CLICK can run it with no delay — see `onGuardUp`.
    */
-  const enterNow = () => {
+  const enterNow = (clearRead = true) => {
     if (dwellRef.current) clearTimeout(dwellRef.current)
     setArmed(false)
     termRef.current?.focus()
     useAgentStatus.getState().setActive(id, true)
-    useAgentStatus.getState().clearUnread(id)
+    if (clearRead) markSeenNow()
     presence.reportFocus(id)
   }
 
@@ -4177,8 +4213,9 @@ export function TerminalNode({
   useEffect(() => {
     if (focusReq === 0 || focusReq === lastFocusReqRef.current) return
     lastFocusReqRef.current = focusReq
-    useTerminalFocus.setState({ nodeId: null })
-    enterNow()
+    const deferRead = useTerminalFocus.getState().deferRead
+    useTerminalFocus.setState({ nodeId: null, deferRead: false })
+    enterNow(!deferRead)
     // enterNow closes over live refs/setters; re-running on its identity would fire spuriously.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusReq])
@@ -4194,7 +4231,11 @@ export function TerminalNode({
       setArmed(false)
       termRef.current?.focus()
       useAgentStatus.getState().setActive(id, true)
-      useAgentStatus.getState().clearUnread(id)
+      if (hoverSeenRef.current) clearTimeout(hoverSeenRef.current)
+      hoverSeenRef.current = setTimeout(() => {
+        hoverSeenRef.current = null
+        markSeenNow()
+      }, 2000)
       // "I am working in this node" — the same signal the agent-status active flag uses, i.e. the
       // dwell has elapsed and the terminal actually took the keyboard (a mouse merely passing over
       // never gets here). Deduped in the store, so re-entering the same node costs nothing.
@@ -4204,6 +4245,10 @@ export function TerminalNode({
   }
   const onBodyLeave = () => {
     if (dwellRef.current) clearTimeout(dwellRef.current)
+    if (hoverSeenRef.current) {
+      clearTimeout(hoverSeenRef.current)
+      hoverSeenRef.current = null
+    }
     setArmed(true)
     termRef.current?.blur()
     useAgentStatus.getState().setActive(id, false)
@@ -4380,11 +4425,38 @@ export function TerminalNode({
     if (r.ok) applyManualTitle(r.message)
   }
 
-  // Read state is separate from workflow state: selection clears the unread notification, while
-  // an agent whose turn is done remains "Waiting for your response" until its next prompt starts.
+  // Dwell guard: wait ~2000ms of sustained non-dragging selection before auto-clearing unread and
+  // stamping lastSeenAt, so quick drag-clicks never accidentally clear unread replies.
   useEffect(() => {
-    if (selected) useAgentStatus.getState().clearUnread(id)
-  }, [selected, id])
+    if (!selected) {
+      draggedWhileSelectedRef.current = false
+      if (dwellSeenRef.current) {
+        clearTimeout(dwellSeenRef.current)
+        dwellSeenRef.current = null
+      }
+      return
+    }
+    if (dragging) {
+      draggedWhileSelectedRef.current = true
+      if (dwellSeenRef.current) {
+        clearTimeout(dwellSeenRef.current)
+        dwellSeenRef.current = null
+      }
+      return
+    }
+    if (draggedWhileSelectedRef.current) return
+    dwellSeenRef.current = setTimeout(() => {
+      dwellSeenRef.current = null
+      markSeenNow()
+    }, 2000)
+    return () => {
+      if (dwellSeenRef.current) {
+        clearTimeout(dwellSeenRef.current)
+        dwellSeenRef.current = null
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, dragging, id])
 
   // Keep the node title in sync with the agent session's display name — the name shown in
   // `/resume` (`/rename` name, else auto name). This is the authoritative source: `/rename` doesn't
@@ -4487,14 +4559,6 @@ export function TerminalNode({
       )
     }
   }, [data.mdMode, id, useChat])
-
-  // Unread = the agent finished (not still working/waiting/blocked) while you weren't looking.
-  // Drives both the header badge and a node-wide glow so it's obvious at a glance.
-  const isUnread =
-    !!status?.unread &&
-    status?.state !== 'working' &&
-    status?.state !== 'waiting' &&
-    status?.state !== 'blocked'
 
   // Whatever the markdown toggle is bound to; '' when the user unbound it, in which case the
   // markdown view's hint names the action instead of promising a chord that never fires.
@@ -4803,15 +4867,38 @@ export function TerminalNode({
             </button>
           </span>
         )}
-        {isUnread && (
-            <span
-              className="term-node__status term-node__status--unread"
-              title="Finished — click to mark read"
-            >
-              <span className="term-node__status-dot" />
-              unread
-            </span>
-          )}
+        {isUnread ? (
+          <button
+            type="button"
+            className="term-node__status term-node__status--unread nodrag"
+            title="Unread reply. Click to mark seen"
+            onClick={(e) => {
+              e.stopPropagation()
+              markSeenNow()
+            }}
+          >
+            <span className="term-node__status-dot" />
+            UNREAD
+            <span className="term-node__unread-check" aria-hidden="true">✓</span>
+          </button>
+        ) : (showStatus || status?.antigravity?.active || !!laneRow) &&
+          status?.state !== 'working' &&
+          status?.state !== 'waiting' &&
+          status?.state !== 'blocked' ? (
+          <button
+            type="button"
+            className="term-node__keep-unread nodrag"
+            title="Keep unread"
+            aria-label="Keep unread"
+            onClick={(e) => {
+              e.stopPropagation()
+              cancelDwellSeen()
+              useAgentStatus.getState().markUnread(id)
+            }}
+          >
+            Keep unread
+          </button>
+        ) : null}
         {!editingTitle && <span className="term-node__spacer" />}
         {canMoveIntoWorktree && (
           <Tooltip label="Move this terminal into the group's worktree">
@@ -4948,6 +5035,7 @@ export function TerminalNode({
         className={`term-node__body${dropping ? ' dropping' : ''}`}
         onMouseEnter={onBodyEnter}
         onMouseLeave={onBodyLeave}
+        onWheelCapture={() => markSeenNow(true)}
         onDragOver={onBodyDragOver}
         onDragLeave={onBodyDragLeave}
         onDrop={onBodyDrop}

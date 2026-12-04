@@ -76,6 +76,7 @@ export type CommandId =
   | 'node.focusRight'
   | 'node.focusUp'
   | 'node.focusDown'
+  | 'node.nextAttention'
   | 'node.maximize'
   | 'node.zoneLeft'
   | 'node.zoneRight'
@@ -204,6 +205,8 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
   { id: 'node.focusDown', title: 'Focus node below', group: 'Nodes', scope: 'canvas',
     defaultBindings: { darwin: ['Cmd+ArrowDown'], other: ['Ctrl+Shift+ArrowDown'] },
     allowInTerminal: true },
+  { id: 'node.nextAttention', title: 'Jump to next attention item', group: 'Nodes', scope: 'canvas',
+    defaultBindings: both('Alt+N'), allowInTerminal: true },
   // The header maximize toggle's chord (issue #399): fill the viewport with the node under the
   // keyboard (else the single selected node), or restore it. allowInTerminal for focus-mode's
   // reason — the hand that wants more rows is already typing in the terminal being enlarged.

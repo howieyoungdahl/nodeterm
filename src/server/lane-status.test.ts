@@ -114,4 +114,54 @@ describe('lane status file', () => {
     await writeFile(file, JSON.stringify({ schema: 1, collected_at, rows }))
     expect((await readLaneStatus(file, new Set(rows.map(row => row.node))))?.rows).toEqual(rows.slice(0, 500))
   })
+
+  it('forwards unseen flags, summary/quote fields, and turn_ended_at (with turn.ended_at fallback)', async () => {
+    const long = 'x'.repeat(350)
+    await writeFile(file, JSON.stringify({
+      schema: 1,
+      collected_at,
+      rows: [
+        {
+          node: 'term-a',
+          state: 'idle',
+          unseen: true,
+          unseen_pinned: true,
+          seen_at: '2026-12-01T15:00:00Z',
+          reply_summary: long,
+          reply_quote: 'Short quote',
+          turn_ended_at: '2026-12-01T15:55:00Z',
+          turn: { ended_at: '2026-12-01T15:40:00Z', text: { head: 'Raw head' } }
+        },
+        {
+          node: 'term-b',
+          state: 'done',
+          unseen: 'yes',
+          unseen_pinned: 1,
+          turn: { ended_at: '2026-12-01T15:59:00Z' }
+        }
+      ]
+    }))
+    expect(await readLaneStatus(file, new Set(['term-a', 'term-b']))).toEqual({
+      collected_at,
+      rows: [
+        {
+          node: 'term-a',
+          state: 'idle',
+          unseen: true,
+          unseen_pinned: true,
+          seen_at: '2026-12-01T15:00:00Z',
+          reply_summary: 'x'.repeat(300),
+          reply_quote: 'Short quote',
+          turn_ended_at: '2026-12-01T15:55:00Z',
+          turn: { text: { head: 'Raw head' } }
+        },
+        {
+          node: 'term-b',
+          state: 'done',
+          turn_ended_at: '2026-12-01T15:59:00Z',
+          turn: {}
+        }
+      ]
+    })
+  })
 })
