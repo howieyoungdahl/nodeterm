@@ -359,7 +359,8 @@ it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', 
     expect(newerCard.classList.contains('kanban-card--unread')).toBe(true)
     expect(newerCard.querySelector('.kanban-card__unread')?.textContent).toBe('UNREAD')
     expect(newerCard.querySelector('.kanban-card__lane-summary')?.textContent).toBe('Newer reply')
-    expect(newerCard.querySelector('.kanban-card__lane-age')?.textContent).toContain('Ended ')
+    // Age and staleness live on the single shared NodeStatusBadge, never a duplicate card-level age line.
+    expect(newerCard.querySelector('.kanban-card__lane-age')).toBeNull()
 
     // Inline mark-seen clears UNREAD immediately without opening the modal, AND keeps the card in the same spot until Re-sort.
     act(() => {

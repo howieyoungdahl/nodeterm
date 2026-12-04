@@ -8864,17 +8864,7 @@ button.group-node__setup:disabled {
 .kanban-lanes-as-of { color: var(--muted); font-size: 11px; }
 .kanban-lanes-as-of__warning { color: var(--warn); font-size: 11px; }
 .kanban-lanes-reading { color: var(--muted); padding: 24px 16px; }
-.kanban-card__lane-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 8px;
-}
 .kanban-card__lane-model { color: var(--accent-text); font-size: 11px; overflow-wrap: anywhere; }
-.kanban-card__lane-age { color: var(--muted); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.kanban-card__lane-age--warm { color: var(--warn); }
-.kanban-card__lane-age--stale { color: var(--warn); font-weight: 600; }
 .kanban-header--lanes select {
   min-height: 28px;
   max-width: 100%;
