@@ -165,7 +165,9 @@ export function stabilizeAttentionUnread(
   needsYouIds: ReadonlySet<string>,
   nodeById: ReadonlyMap<string, AttentionNodeInput>,
   statusById: Readonly<Record<string, AgentNodeStatus>>,
-  laneRows: ReadonlyMap<string, LaneStatusRow>
+  laneRows: ReadonlyMap<string, LaneStatusRow>,
+  /** Whether a lane is urgent now. A read reply held in place shows its lane's current urgency. */
+  isUrgentNow?: (nodeId: string) => boolean
 ): StabilizedAttentionUnread {
   if (prevPinned.length === 0) {
     return {
@@ -200,6 +202,7 @@ export function stabilizeAttentionUnread(
         title: prev.title,
         preview: unreadPreview(st, row) ?? prev.preview,
         eventAt: itemTimestamp(st, row) ?? prev.eventAt,
+        urgent: isUrgentNow ? isUrgentNow(prev.nodeId) || undefined : prev.urgent,
         heldRead: true
       })
       keptIds.add(prev.nodeId)

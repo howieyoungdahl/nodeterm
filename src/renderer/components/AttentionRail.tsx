@@ -11,7 +11,7 @@ import {
   type AttentionItem,
   type AttentionNodeInput
 } from '../lib/attentionRail'
-import { markedUrgentIds } from '../lib/laneUrgency'
+import { isLaneUrgent, markedUrgentIds } from '../lib/laneUrgency'
 import { useShallow } from 'zustand/react/shallow'
 
 const EMPTY_PINNED_ATTENTION: readonly AttentionItem[] = []
@@ -71,9 +71,10 @@ export const AttentionRail = memo(function AttentionRail({
     const prevPinned = pinnedScopeRef.current === scope ? pinnedUnreadRef.current : EMPTY_PINNED_ATTENTION
     const needsYouIds = new Set(groups.needsYou.map((item) => item.nodeId))
     const nodeById = new Map(nodes.map((n) => [n.id, n]))
-    const result = stabilizeAttentionUnread(groups.unread, prevPinned, needsYouIds, nodeById, statusById, laneRows)
+    const result = stabilizeAttentionUnread(groups.unread, prevPinned, needsYouIds, nodeById, statusById, laneRows,
+      (id) => markedUrgent.has(id) || isLaneUrgent(tasks?.get(id), laneRows.get(id)))
     return { ...result, scope }
-  }, [activeProjectId, originFilter, sortRev, laneStatus, groups, nodes, statusById])
+  }, [activeProjectId, originFilter, sortRev, laneStatus, groups, nodes, statusById, tasks, markedUrgent])
 
   useLayoutEffect(() => {
     pinnedScopeRef.current = stabilizedUnread.scope

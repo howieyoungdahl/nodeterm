@@ -41,3 +41,13 @@ it('moves only the reply whose lane became urgent and keeps a read reply held wh
   expect(result.items.map((entry) => [entry.nodeId, entry.heldRead === true])).toEqual([['c', false], ['a', false], ['b', true]])
   expect(result.heldReadCount).toBe(1)
 })
+
+it('shows a held read reply with its lane\'s urgency as it is now, set or cleared', () => {
+  const item = (nodeId: string, urgent?: boolean): AttentionItem => ({ nodeId, title: nodeId, group: 'unread', urgent })
+  const nodeById = new Map(['was-urgent', 'now-urgent'].map((id) => [id, { id, title: id }]))
+  // Both replies were read, so neither is live. One lost its urgency since, the other gained it.
+  const result = stabilizeAttentionUnread([], [item('was-urgent', true), item('now-urgent')], new Set(), nodeById, {}, new Map(),
+    (id) => id === 'now-urgent')
+  expect(result.items.map((entry) => [entry.nodeId, entry.urgent === true, entry.heldRead])).toEqual(
+    [['was-urgent', false, true], ['now-urgent', true, true]])
+})

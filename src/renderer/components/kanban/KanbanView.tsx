@@ -602,7 +602,8 @@ export const KanbanView = memo(function KanbanView({
       }
       const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
       const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
-      const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread,
+      // Title order ignores urgency when it sorts, so the held order must ignore it too.
+      const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread, laneSortMode === 'title' ? undefined :
         (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id)))
       return {
         matrix: null,

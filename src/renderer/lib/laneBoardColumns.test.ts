@@ -189,6 +189,10 @@ it('moves only the lane whose urgency changed and puts an urgent arrival on top,
   const fourth = stabilizeLaneColumns(column(['rush', 'a', 'late', 'b', 'c']), third.nextPins, new Set(), isUrgent)
   expect(order(fourth)).toEqual(['rush', 'a', 'b', 'late', 'c'])
   expect([...fourth.heldReadIds]).toEqual(['b'])
+  // With no urgency rule passed (Title order), an urgency change moves nothing.
+  urgent.add('late')
+  const titled = stabilizeLaneColumns(column(['a', 'b', 'c', 'late', 'rush']), first.nextPins, new Set())
+  expect(order(titled)).toEqual(['a', 'b', 'c', 'late', 'rush'])
 })
 
 it('reads the card badge as a lane only as far as the badge can know', () => {
