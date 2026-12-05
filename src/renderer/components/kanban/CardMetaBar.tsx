@@ -1,5 +1,5 @@
 import type { KanbanPriority, ProjectKanban } from '@shared/types'
-import { cardMeta, setCardPriority } from '../../lib/kanban'
+import { cardMeta, clearCardUrgent, setCardPriority } from '../../lib/kanban'
 import type { ProjectTaskLink } from '../../state/externalTaskBoard'
 
 interface CardMetaBarProps {
@@ -52,7 +52,7 @@ export function CardMetaBar({ nodeId, board, onChange, external }: CardMetaBarPr
             title={marked
               ? 'Marked urgent: first in its lane column and in the attention rail. Click to clear.'
               : 'Put this card first in its lane column and in the attention rail'}
-            onClick={() => onChange(setCardPriority(board, nodeId, marked ? null : 'urgent'))}
+            onClick={() => onChange(marked ? clearCardUrgent(board, nodeId) : setCardPriority(board, nodeId, 'urgent'))}
           >
             {marked ? 'Urgent · clear' : 'Mark urgent'}
           </button>

@@ -281,6 +281,18 @@ export function setCardPriority(
   })
 }
 
+/**
+ * Clears a person's urgent mark and leaves no trace of it: the card goes back to exactly what it
+ * was before the mark, automatic urgency included. `setCardPriority(…, null)` instead records an
+ * explicit clear, which suppresses the automatic level.
+ */
+export function clearCardUrgent(k: ProjectKanban, nodeId: string): ProjectKanban {
+  const cur = cardMeta(k, nodeId)
+  if (!cur) return k
+  const { nodeId: _id, priority: _priority, priorityManual: _manual, ...rest } = cur
+  return withCardMeta(k, nodeId, rest)
+}
+
 // ── Board labels (Notion-style palette) ──────────────────────────────────────────────────────
 
 /** Ordered color palette for the picker (also the fallback order). Chip colors live in the UI

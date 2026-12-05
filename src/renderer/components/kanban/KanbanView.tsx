@@ -6,7 +6,7 @@ import { useProjects } from '../../state/projects'
 import { cardLinkHref, NO_BACKGROUND, taskBoardHref, taskDisplayTitle, useExternalBoard } from '../../state/externalTaskBoard'
 import { useSettings } from '../../state/settings'
 import {
-  addColumn, assignNode, assignedTo, boardLabels, cardMatchesLabelFilter, cardMeta, columnForNode,
+  addColumn, assignNode, assignedTo, boardLabels, cardMatchesLabelFilter, cardMeta, clearCardUrgent, columnForNode,
   deleteColumn, labelsForCard, moveColumn, placeInUngrouped,
   nextColumnColor, pruneAssignments, recolorColumn, renameColumn, setCardPriority, unassigned
 } from '../../lib/kanban'
@@ -832,7 +832,7 @@ export const KanbanView = memo(function KanbanView({
         window.open(taskBoardHref(workflowBoard, externalTasks.get(nodeId)?.task), '_blank', 'noopener,noreferrer')
       }}] : []),
       ...(laneMode ? [cardMeta(board, nodeId)?.priority === 'urgent'
-        ? { label: 'Clear urgent', onClick: () => commit(setCardPriority(board, nodeId, null)) }
+        ? { label: 'Clear urgent', onClick: () => commit(clearCardUrgent(board, nodeId)) }
         : { label: 'Mark urgent', icon: <span style={{ color: '#ff453a' }}>●</span>,
             onClick: () => commit(setCardPriority(board, nodeId, 'urgent')) }] : []),
       ...(!workflowBoard && !laneMode ? [{ type: 'submenu' as const, label: 'Priority', children: [

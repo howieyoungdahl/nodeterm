@@ -3,7 +3,7 @@ import type { ProjectKanban } from '@shared/types'
 import {
   addColumn, assignNode, assignedTo, defaultKanban, deleteColumn, moveColumn,
   cardMeta, columnForNode, nextColumnColor, placeInUngrouped, pruneAssignments, recolorColumn, renameColumn,
-  setCardDue, setCardPriority, toggleAssignee, unassigned,
+  clearCardUrgent, setCardDue, setCardPriority, toggleAssignee, unassigned,
   boardLabels, cardMatchesLabelFilter, createLabel, deleteLabel, labelColor, labelsForCard,
   recolorLabel, renameLabel, reorderLabels, toggleCardLabel,
   autoLabelColor, migrateProjectTags, migrateTagsToLabels, setCardLabels, resolveColumnRef
@@ -196,6 +196,16 @@ describe('card meta', () => {
 
 describe('card priority', () => {
   const enes = { name: 'enes', color: '#0a84ff' }
+  it('clearCardUrgent leaves the card exactly as it was before it was marked urgent', () => {
+    // A card with nothing else recorded goes back to having no entry at all.
+    const marked = setCardPriority(board(), 'n1', 'urgent')
+    expect(clearCardUrgent(marked, 'n1')).toEqual(board())
+    // Other fields a card already carried survive the mark and the clear.
+    const dated = setCardDue(board(), 'n1', 1_800_000_000_000)
+    expect(clearCardUrgent(setCardPriority(dated, 'n1', 'urgent'), 'n1')).toEqual(dated)
+    expect(clearCardUrgent(board(), 'n1')).toEqual(board())
+  })
+
   it('setCardPriority sets, changes and retains explicit clears against automatic assessment', () => {
     const k1 = setCardPriority(board(), 'n1', 'high')
     expect(cardMeta(k1, 'n1')?.priority).toBe('high')

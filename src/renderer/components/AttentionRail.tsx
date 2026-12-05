@@ -66,7 +66,9 @@ export const AttentionRail = memo(function AttentionRail({
     [originFilter, allGroups, nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById, markedUrgent]
   )
   const stabilizedUnread = useMemo(() => {
-    const scope = `${activeProjectId}\0${originFilter}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}`
+    // A lane that becomes urgent, or stops being urgent, moves at once: its ids are part of the scope.
+    const urgentIds = groups.unread.filter((item) => item.urgent).map((item) => item.nodeId).sort().join(',')
+    const scope = `${activeProjectId}\0${originFilter}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}\0${urgentIds}`
     const prevPinned = pinnedScopeRef.current === scope ? pinnedUnreadRef.current : EMPTY_PINNED_ATTENTION
     const needsYouIds = new Set(groups.needsYou.map((item) => item.nodeId))
     const nodeById = new Map(nodes.map((n) => [n.id, n]))
