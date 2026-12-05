@@ -10344,11 +10344,6 @@ button.group-node__setup:disabled {
   background: rgba(var(--tint-rgb), 0.12);
   color: var(--text-strong);
 }
-.kanban-meta__row--labels {
-  position: relative;
-  align-items: center;
-  gap: 6px;
-}
 
 /* ── Label picker (create/assign/edit) ── */
 .label-picker__scrim {
@@ -10707,15 +10702,6 @@ button.group-node__setup:disabled {
   cursor: pointer;
   padding: 0;
 }
-.kanban-avatar--add {
-  background: rgba(var(--tint-rgb), 0.1);
-  color: rgba(var(--tint-rgb), 0.7);
-  border: 1px dashed rgba(var(--tint-rgb), 0.3);
-}
-.kanban-avatar--add:hover {
-  background: rgba(var(--tint-rgb), 0.18);
-  color: var(--text-strong);
-}
 .kanban-avatar--sm {
   width: 18px;
   height: 18px;
@@ -10724,64 +10710,6 @@ button.group-node__setup:disabled {
 }
 .kanban-avatar--more {
   background: rgba(var(--tint-rgb), 0.18);
-}
-.kanban-meta__picker {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  margin-top: 6px;
-  min-width: 180px;
-  background: var(--surface-deep);
-  border: 1px solid rgba(var(--tint-rgb), 0.12);
-  border-radius: 8px;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, calc(0.5 * var(--shadow-k)));
-  padding: 4px;
-  z-index: 6;
-  display: flex;
-  flex-direction: column;
-}
-.kanban-meta__picker > button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: none;
-  border: none;
-  border-radius: 6px;
-  color: rgba(var(--tint-rgb), 0.88);
-  font-size: 12.5px;
-  padding: 5px 8px;
-  cursor: pointer;
-}
-.kanban-meta__picker > button:hover {
-  background: var(--accent);
-  color: #fff;
-}
-.kanban-meta__pname {
-  flex: 1;
-  text-align: left;
-}
-.kanban-meta__check {
-  color: var(--success);
-}
-.kanban-meta__due {
-  background: rgba(var(--tint-rgb), 0.06);
-  border: 1px solid rgba(var(--tint-rgb), 0.15);
-  border-radius: 6px;
-  color: rgba(var(--tint-rgb), 0.88);
-  font-size: 12.5px;
-  padding: 4px 8px;
-  outline: none;
-  color-scheme: dark;
-}
-.kanban-meta__clear {
-  background: none;
-  border: none;
-  color: rgba(var(--tint-rgb), 0.4);
-  cursor: pointer;
-  font-size: 11px;
-}
-.kanban-meta__clear:hover {
-  color: var(--danger);
 }
 .kanban-due {
   font-size: 10px;

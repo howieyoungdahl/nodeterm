@@ -3,7 +3,7 @@ import type { ProjectKanban } from '@shared/types'
 import {
   addColumn, assignNode, assignedTo, defaultKanban, deleteColumn, moveColumn,
   cardMeta, columnForNode, nextColumnColor, placeInUngrouped, pruneAssignments, recolorColumn, renameColumn,
-  clearCardUrgent, setCardDue, setCardPriority, toggleAssignee, unassigned,
+  clearCardUrgent, setCardPriority, unassigned,
   boardLabels, cardMatchesLabelFilter, createLabel, deleteLabel, labelColor, labelsForCard,
   recolorLabel, renameLabel, reorderLabels, toggleCardLabel,
   autoLabelColor, migrateProjectTags, migrateTagsToLabels, setCardLabels, resolveColumnRef
@@ -160,48 +160,29 @@ describe('columnForNode', () => {
 
 describe('card meta', () => {
   const enes = { name: 'enes', color: '#0a84ff' }
-  const mehmet = { name: 'mehmet', color: '#bf5af2' }
   it('cardMeta tolerates absent/malformed meta', () => {
     expect(cardMeta(board(), 'n1')).toBeUndefined()
     const bad = { ...board(), meta: 42 } as unknown as ProjectKanban
     expect(cardMeta(bad, 'n1')).toBeUndefined()
   })
-  it('toggleAssignee adds then removes by name; empty meta entries are dropped', () => {
-    const k1 = toggleAssignee(board(), 'n1', enes)
-    expect(cardMeta(k1, 'n1')?.assignees).toEqual([enes])
-    const k2 = toggleAssignee(k1, 'n1', mehmet)
-    expect(cardMeta(k2, 'n1')?.assignees).toEqual([enes, mehmet])
-    const k3 = toggleAssignee(k2, 'n1', { ...enes, color: '#fff' }) // match by NAME
-    expect(cardMeta(k3, 'n1')?.assignees).toEqual([mehmet])
-    const k4 = toggleAssignee(toggleAssignee(k3, 'n1', mehmet), 'n1', enes)
-    expect(cardMeta(k4, 'n1')?.assignees).toEqual([enes])
-    const k5 = toggleAssignee(k4, 'n1', enes)
-    expect(cardMeta(k5, 'n1')).toBeUndefined() // nothing left → entry dropped
-  })
-  it('setCardDue sets and clears; clearing the only field drops the entry', () => {
-    const k1 = setCardDue(board(), 'n2', 1784500000000)
-    expect(cardMeta(k1, 'n2')?.dueAt).toBe(1784500000000)
-    const k2 = setCardDue(k1, 'n2', null)
-    expect(cardMeta(k2, 'n2')).toBeUndefined()
-  })
   it('pruneAssignments also drops dead nodes\' meta, and stays identity-stable on no-op', () => {
-    const k = setCardDue(toggleAssignee(board(), 'n1', enes), 'n9', 5)
+    const k: ProjectKanban = { ...board(), meta: [{ nodeId: 'n1', assignees: [enes] }, { nodeId: 'n9', dueAt: 5 }] }
     const pruned = pruneAssignments(k, ['n1', 'n2', 'n3'])
     expect(cardMeta(pruned, 'n1')?.assignees).toEqual([enes])
     expect(cardMeta(pruned, 'n9')).toBeUndefined()
-    const same = setCardDue(board(), 'n1', 7)
+    const same: ProjectKanban = { ...board(), meta: [{ nodeId: 'n1', dueAt: 7 }] }
     expect(pruneAssignments(same, ['n1', 'n2', 'n3'])).toBe(same)
   })
 })
 
 describe('card priority', () => {
   const enes = { name: 'enes', color: '#0a84ff' }
-  it('clearCardUrgent leaves the card exactly as it was before it was marked urgent', () => {
+  it('clearCardUrgent removes the mark and keeps every other field the card carried', () => {
     // A card with nothing else recorded goes back to having no entry at all.
     const marked = setCardPriority(board(), 'n1', 'urgent')
     expect(clearCardUrgent(marked, 'n1')).toEqual(board())
     // Other fields a card already carried survive the mark and the clear.
-    const dated = setCardDue(board(), 'n1', 1_800_000_000_000)
+    const dated: ProjectKanban = { ...board(), meta: [{ nodeId: 'n1', dueAt: 1_800_000_000_000 }] }
     expect(clearCardUrgent(setCardPriority(dated, 'n1', 'urgent'), 'n1')).toEqual(dated)
     expect(clearCardUrgent(board(), 'n1')).toEqual(board())
   })
@@ -214,12 +195,9 @@ describe('card priority', () => {
     expect(cardMeta(setCardPriority(k2, 'n1', null), 'n1')).toMatchObject({ priorityManual: true })
     expect(cardMeta(setCardPriority(k2, 'n1', null), 'n1')?.priority).toBeUndefined()
   })
-  it('priority survives assignee/due edits (and vice versa)', () => {
-    const k = setCardDue(toggleAssignee(setCardPriority(board(), 'n1', 'low'), 'n1', enes), 'n1', 9)
-    expect(cardMeta(k, 'n1')).toMatchObject({ priority: 'low', dueAt: 9, assignees: [enes] })
-    const cleared = setCardDue(k, 'n1', null)
-    expect(cardMeta(cleared, 'n1')).toMatchObject({ priority: 'low', assignees: [enes] })
-    expect(cardMeta(cleared, 'n1')?.dueAt).toBeUndefined()
+  it('setting a priority keeps the members and due date an older project file already holds', () => {
+    const held: ProjectKanban = { ...board(), meta: [{ nodeId: 'n1', dueAt: 9, assignees: [enes] }] }
+    expect(cardMeta(setCardPriority(held, 'n1', 'low'), 'n1')).toMatchObject({ priority: 'low', dueAt: 9, assignees: [enes] })
   })
 })
 
@@ -306,16 +284,6 @@ describe('board labels', () => {
     expect(boardLabels({ columns: [], assignments: [] })).toEqual([])
     expect(boardLabels({ columns: [], assignments: [], labels: 'x' as never })).toEqual([])
     expect(boardLabels({ columns: [], assignments: [], labels: [null, { id: 'z', name: 'Z', color: 'blue' }] as never })).toHaveLength(1)
-  })
-
-  it('setCardDue / toggleAssignee preserve existing labels', () => {
-    let k = createLabel(board(), 'A', 'blue').k
-    const a = boardLabels(k)[0].id
-    k = toggleCardLabel(k, 'n1', a)
-    k = setCardDue(k, 'n1', 123)
-    expect(cardMeta(k, 'n1')).toMatchObject({ dueAt: 123, labels: [a] })
-    k = toggleAssignee(k, 'n1', { name: 'enes', color: '#fff' })
-    expect(cardMeta(k, 'n1')?.labels).toEqual([a])
   })
 })
 

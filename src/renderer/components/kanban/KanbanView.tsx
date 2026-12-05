@@ -600,11 +600,10 @@ export const KanbanView = memo(function KanbanView({
       for (const card of own) {
         if (unreadIds.has(card.id) || laneRows.get(card.id)?.unseen === true) effectiveUnread.add(card.id)
       }
-      // A lane that becomes urgent, or stops being urgent, moves at once: its ids are part of the scope.
-      const urgentIds = own.filter(card => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id))).map(card => card.id).sort().join(',')
-      const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}\0${urgentIds}`
+      const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
       const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
-      const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread)
+      const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread,
+        (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id)))
       return {
         matrix: null,
         lanes: stabilized.columns,

@@ -167,6 +167,30 @@ it('keeps clicked/read unread cards pinned in their original column and slot unt
   expect(resorted.heldReadIds.size).toBe(0)
 })
 
+it('moves only the lane whose urgency changed and puts an urgent arrival on top, holding everything else', () => {
+  const column = (ids: string[]) => [{ id: 'needs-you' as const, title: 'Needs you', cards: ids.map(id => ({ id })) }]
+  const urgent = new Set<string>()
+  const isUrgent = (card: { id: string }) => urgent.has(card.id)
+  // First placement: a, b and c are held in this order; b was unread and has since been read.
+  const first = stabilizeLaneColumns(column(['a', 'b', 'c']), new Map(), new Set(['b']), isUrgent)
+  const order = (board: { columns: Array<{ cards: Array<{ id: string }> }> }) => board.columns[0].cards.map(card => card.id)
+  // c becomes urgent where it sat: it alone moves to the top, and the read card b stays held.
+  urgent.add('c')
+  const second = stabilizeLaneColumns(column(['c', 'a', 'b']), first.nextPins, new Set(), isUrgent)
+  expect(order(second)).toEqual(['c', 'a', 'b'])
+  expect([...second.heldReadIds]).toEqual(['b'])
+  // An already urgent lane arrives from another column: on top. An ordinary arrival: at the bottom.
+  urgent.add('rush')
+  const third = stabilizeLaneColumns(column(['c', 'rush', 'a', 'late', 'b']), second.nextPins, new Set(), isUrgent)
+  expect(order(third)).toEqual(['rush', 'c', 'a', 'b', 'late'])
+  expect([...third.heldReadIds]).toEqual(['b'])
+  // c stops being urgent: it drops below the held cards. Nothing else is released.
+  urgent.delete('c')
+  const fourth = stabilizeLaneColumns(column(['rush', 'a', 'late', 'b', 'c']), third.nextPins, new Set(), isUrgent)
+  expect(order(fourth)).toEqual(['rush', 'a', 'b', 'late', 'c'])
+  expect([...fourth.heldReadIds]).toEqual(['b'])
+})
+
 it('reads the card badge as a lane only as far as the badge can know', () => {
   expect((['working', 'running'] as const).map(liveLane)).toEqual(['working', 'working'])
   expect((['waiting', 'blocked'] as const).map(liveLane)).toEqual(['needs-you', 'needs-you'])

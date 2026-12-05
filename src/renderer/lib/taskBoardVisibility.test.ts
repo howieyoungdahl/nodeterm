@@ -3,7 +3,7 @@ import { defaultTaskPlanning } from '@shared/task-planning'
 import type { ProjectKanban } from '@shared/types'
 import type { KanbanSession } from '../components/kanban/KanbanView'
 import { taskBoardVisibility } from './taskBoardVisibility'
-import { cardMeta, setCardCategory, setCardDue, setCardLabels, setCardPriority, toggleCardLabel } from './kanban'
+import { cardMeta, setCardLabels, setCardPriority, toggleCardLabel } from './kanban'
 
 const board: ProjectKanban = { columns: [{ id: 'column-1', title: 'Work', color: '#fff' }],
   assignments: [{ nodeId: 'support', columnId: 'column-1' }, { nodeId: 'root', columnId: 'column-1' }] }
@@ -27,9 +27,7 @@ it('keeps independent, legacy, orphaned, cyclic, ambiguous and manually placed w
   expect(taskBoardVisibility([root, { ...support, taskPlanning: { ...support.taskPlanning!, relationship: 'independent', parentTaskId: undefined } }], board).hidden.size).toBe(0)
 })
 it('retains an explicit urgency clear across unrelated due and label edits', () => {
-  let value = setCardPriority(board, 'root', null)
-  value = setCardCategory(value, 'root', 'design')
-  value = setCardDue(value, 'root', 1800000000000)
+  let value = setCardPriority({ ...board, meta: [{ nodeId: 'root', category: 'design', categoryReason: 'held', dueAt: 1800000000000 }] }, 'root', null)
   value = setCardLabels(value, 'root', ['label-1'])
   value = toggleCardLabel(value, 'root', 'label-2')
   expect(cardMeta(value, 'root')).toMatchObject({ priorityManual: true, category: 'design', categoryReason: expect.any(String),

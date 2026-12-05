@@ -32,3 +32,12 @@ it('puts an urgent reply that arrives while others are held above them, and an o
     [item('rush', true), item('late'), item('held-a'), item('held-b')], held, new Set(), nodeById, {}, new Map())
   expect(result.items.map((entry) => entry.nodeId)).toEqual(['rush', 'held-a', 'held-b', 'late'])
 })
+
+it('moves only the reply whose lane became urgent and keeps a read reply held where it was', () => {
+  const item = (nodeId: string, urgent?: boolean): AttentionItem => ({ nodeId, title: nodeId, group: 'unread', urgent })
+  const nodeById = new Map(['a', 'b', 'c'].map((id) => [id, { id, title: id }]))
+  // Held order a, b, c. b has been read (no longer live) and c has just become urgent.
+  const result = stabilizeAttentionUnread([item('c', true), item('a')], [item('a'), item('b'), item('c')], new Set(), nodeById, {}, new Map())
+  expect(result.items.map((entry) => [entry.nodeId, entry.heldRead === true])).toEqual([['c', false], ['a', false], ['b', true]])
+  expect(result.heldReadCount).toBe(1)
+})

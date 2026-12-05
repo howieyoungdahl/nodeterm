@@ -189,6 +189,8 @@ export function stabilizeAttentionUnread(
       row?.state === 'working'
     if (isWorking) continue
     const live = liveById.get(prev.nodeId)
+    // Its urgency changed where it sat: it is placed afresh below, with the arrivals.
+    if (live && Boolean(live.urgent) !== Boolean(prev.urgent)) continue
     if (live) {
       kept.push(live)
       keptIds.add(live.nodeId)
@@ -205,8 +207,8 @@ export function stabilizeAttentionUnread(
     }
   }
 
-  // A reply that arrives while others are held joins at the bottom, unless its lane is urgent:
-  // an urgent arrival goes above everything held.
+  // A reply placed afresh joins below the ones held in place, unless its lane is urgent: an urgent
+  // one goes above everything held. Only that reply moves; nothing held is released.
   const arrivals = liveUnread.filter((live) => !keptIds.has(live.nodeId))
   const items = [...arrivals.filter((live) => live.urgent), ...kept, ...arrivals.filter((live) => !live.urgent)]
 

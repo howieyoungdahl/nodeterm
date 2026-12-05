@@ -1,7 +1,6 @@
-import type { BoardLogAuthor, CanvasNodeState, KanbanAssignment, KanbanCardMeta, KanbanColumn, KanbanLabel, KanbanLabelColor, KanbanPriority, Project, ProjectKanban } from '@shared/types'
+import type { CanvasNodeState, KanbanAssignment, KanbanCardMeta, KanbanColumn, KanbanLabel, KanbanLabelColor, KanbanPriority, Project, ProjectKanban } from '@shared/types'
 import { NODE_COLORS } from '../state/workspace'
 import { withManualAssignment } from '@shared/kanban-organization'
-import type { TaskCategory } from '@shared/task-planning'
 
 // Pure kanban board transforms — the ONLY place board structure changes. The UI computes
 // the next board here and hands it whole to setProjectKanban (no second live source).
@@ -226,45 +225,6 @@ function withCardMeta(
   const meta = keep ? [...rest, { nodeId, ...next }] : rest
   const { meta: _m, ...bare } = k
   return meta.length ? { ...bare, meta } : bare
-}
-
-/** User classification is an override; it never moves the card or changes task/session identity. */
-export function setCardCategory(k: ProjectKanban, nodeId: string, category: TaskCategory): ProjectKanban {
-  return withCardMeta(k, nodeId, { ...cardMeta(k, nodeId), category,
-    categoryReason: `User selected ${category.replaceAll('-', ' ')} on the board.` })
-}
-
-/** Adds the person to the card (or removes them if already assigned — matched by NAME, the
- *  presence identity's stable part; color is display-only and may drift per machine). */
-export function toggleAssignee(
-  k: ProjectKanban,
-  nodeId: string,
-  person: BoardLogAuthor
-): ProjectKanban {
-  const cur = cardMeta(k, nodeId)
-  const had = (cur?.assignees ?? []).some((a) => a.name === person.name)
-  const assignees = had
-    ? (cur?.assignees ?? []).filter((a) => a.name !== person.name)
-    : [...(cur?.assignees ?? []), person]
-  return withCardMeta(k, nodeId, {
-    assignees,
-    priorityManual: cur?.priorityManual,
-    dueAt: cur?.dueAt,
-    priority: cur?.priority,
-    labels: cur?.labels
-  })
-}
-
-/** Sets (or clears, with null) the card's due timestamp. */
-export function setCardDue(k: ProjectKanban, nodeId: string, dueAt: number | null): ProjectKanban {
-  const cur = cardMeta(k, nodeId)
-  return withCardMeta(k, nodeId, {
-    assignees: cur?.assignees,
-    priorityManual: cur?.priorityManual,
-    priority: cur?.priority,
-    labels: cur?.labels,
-    ...(dueAt === null ? {} : { dueAt })
-  })
 }
 
 /** Sets (or clears, with null) the card's priority. */
