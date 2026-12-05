@@ -1116,10 +1116,14 @@ export class ServerNodeOps {
 
   private async publishReceipt(receipt: OrganizationReceipt): Promise<void> {
     if (!this.deps.appendBoardLog || receipt.published || !receipt.committed) return
-    const entry: BoardLogEntry = { id: receipt.id, ts: receipt.at, kind: 'event', nodeId: receipt.nodeId,
-      author: { name: 'NodeTerm organization', color: '#5b8def' },
-      event: { type: 'card-moved', from: receipt.before.columnId ?? 'Ungrouped', to: receipt.after.columnId ?? 'Ungrouped' } }
-    if (!await this.deps.appendBoardLog(receipt.projectId, entry)) return
+    // A card that stayed in its column did not move: the board log gets no line for it, and the
+    // receipt is still marked published so it is never retried or held back from pruning.
+    if (receipt.before.columnId !== receipt.after.columnId) {
+      const entry: BoardLogEntry = { id: receipt.id, ts: receipt.at, kind: 'event', nodeId: receipt.nodeId,
+        author: { name: 'NodeTerm organization', color: '#5b8def' },
+        event: { type: 'card-moved', from: receipt.before.columnId ?? 'Ungrouped', to: receipt.after.columnId ?? 'Ungrouped' } }
+      if (!await this.deps.appendBoardLog(receipt.projectId, entry)) return
+    }
     await this.runExclusive(async () => {
       const journal = this.deps.organizationJournal!
       const state = await journal.read()
@@ -1210,6 +1214,10 @@ export class ServerNodeOps {
           await this.deps.creationReceipts!.record({ principal: 'ops-bearer', sourceNodeId: OPS_OPERATOR_SOURCE_ID, projectId: project.id },
             completeCreationPlanning(input.creation!, input.organization!), [{ nodeId: reservation.nodeId, organization: input.organization! }], fingerprint, reservation.id)
           state.creations[key] = reservation
+          // Every project loaded, so every live card is known: forget cards that are gone.
+          if (!workspace.projects.some((p) => p.unavailable)) {
+            journal.prune(state, new Set(workspace.projects.flatMap((p) => p.nodes.map((n) => n.id))))
+          }
           await journal.write(state)
         }
         const matches = workspace.projects.flatMap((p) => p.nodes.filter((n) => n.id === reservation!.nodeId).map((node) => ({ project: p, node })))
