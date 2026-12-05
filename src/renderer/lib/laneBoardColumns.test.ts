@@ -102,6 +102,25 @@ it('autosorts every column with unread/unseen first and freshest turn_ended_at d
   expect(liveByCol.get('unseen-replies')).toEqual(['reply-old', 'reply-new', 'reply-mid'])
 })
 
+it('leads every column with its urgent lanes, ahead of unread and recency, except under title order', () => {
+  const rows: LaneStatusRow[] = [
+    { node: 'b-new-unread', state: 'waiting', needs_person: true, unseen: true, turn_ended_at: '2026-12-03T12:00:00Z' },
+    { node: 'c-old-urgent', state: 'waiting', needs_person: true, turn_ended_at: '2026-12-03T08:00:00Z' },
+    { node: 'a-new-read', state: 'waiting', needs_person: true, turn_ended_at: '2026-12-03T11:00:00Z' },
+    { node: 'd-newer-urgent', state: 'waiting', needs_person: true, turn_ended_at: '2026-12-03T09:00:00Z' }
+  ]
+  const byNode = new Map(rows.map(r => [r.node, r]))
+  const cards = rows.map(r => ({ id: r.node }))
+  const isUrgent = (card: { id: string }) => card.id.endsWith('-urgent')
+  const order = (sortMode: 'unread' | 'newest' | 'oldest' | 'title') =>
+    laneBoardColumns(cards, byNode, {}, new Set<string>(), { sortMode, isUrgent, titleOf: card => card.id })
+      .columns.find(column => column.id === 'needs-you')!.cards.map(card => card.id)
+  expect(order('unread')).toEqual(['d-newer-urgent', 'c-old-urgent', 'b-new-unread', 'a-new-read'])
+  expect(order('newest')).toEqual(['d-newer-urgent', 'c-old-urgent', 'b-new-unread', 'a-new-read'])
+  expect(order('oldest')).toEqual(['c-old-urgent', 'd-newer-urgent', 'a-new-read', 'b-new-unread'])
+  expect(order('title')).toEqual(['a-new-read', 'b-new-unread', 'c-old-urgent', 'd-newer-urgent'])
+})
+
 it('keeps clicked/read unread cards pinned in their original column and slot until Re-sort', () => {
   const initialRows = new Map<string, LaneStatusRow>([
     ['u1', { node: 'u1', state: 'idle', reason: 'replied to a person', unseen: true, turn_ended_at: '2026-12-03T12:00:00Z' }],

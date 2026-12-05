@@ -165,6 +165,24 @@ describe('lane status file', () => {
     })
   })
 
+  it('forwards urgent only when the recorder says so with a true boolean', async () => {
+    await writeFile(file, JSON.stringify({
+      schema: 1,
+      collected_at,
+      rows: [
+        { node: 'term-urgent', state: 'working', urgent: true },
+        { node: 'term-normal', state: 'working', urgent: false },
+        { node: 'term-text', state: 'working', urgent: 'true' }
+      ]
+    }))
+    const result = await readLaneStatus(file, new Set(['term-urgent', 'term-normal', 'term-text']))
+    expect(result?.rows).toEqual([
+      { node: 'term-urgent', state: 'working', urgent: true },
+      { node: 'term-normal', state: 'working' },
+      { node: 'term-text', state: 'working' }
+    ])
+  })
+
   it('forwards agent_opened and person_prompt booleans without leaking opener identifiers', async () => {
     await writeFile(file, JSON.stringify({
       schema: 1,

@@ -18,6 +18,7 @@ import { KanbanColumn, NewSessionMenu, type KanbanLane } from './KanbanColumn'
 import { TaskBoardMatrix } from './TaskBoardMatrix'
 import { SessionCard } from './SessionCard'
 import { LaneLights } from './LaneLights'
+import { isLaneUrgent } from '../../lib/laneUrgency'
 import { NodeStatusBadge } from '../../nodes/NodeStatusBadge'
 import { showsStatus } from '../../lib/nodeStatusView'
 import { taskBoardVisibility } from '../../lib/taskBoardVisibility'
@@ -592,13 +593,16 @@ export const KanbanView = memo(function KanbanView({
       const placed = laneBoardColumns(own, laneRows, liveLanes, unreadIds, {
         sortMode: laneSortMode,
         liveTurnAt: antigravityTurnAt,
-        titleOf: (card) => taskDisplayTitle(card.title, card.titleAuto, externalTasks.get(card.id))
+        titleOf: (card) => taskDisplayTitle(card.title, card.titleAuto, externalTasks.get(card.id)),
+        isUrgent: (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id))
       })
       const effectiveUnread = new Set<string>()
       for (const card of own) {
         if (unreadIds.has(card.id) || laneRows.get(card.id)?.unseen === true) effectiveUnread.add(card.id)
       }
-      const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}`
+      // A lane that becomes urgent, or stops being urgent, moves at once: its ids are part of the scope.
+      const urgentIds = own.filter(card => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id))).map(card => card.id).sort().join(',')
+      const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}\0${urgentIds}`
       const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
       const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread)
       return {

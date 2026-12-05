@@ -2,6 +2,7 @@ import type { ExternalTask, LaneStatus, LaneStatusRow } from '@shared/external-t
 import type { AgentNodeStatus } from '../state/agentStatus'
 import { taskDisplayTitle } from '../state/externalTaskBoard'
 import { laneCardSummary } from './laneBoardColumns'
+import { isLaneUrgent } from './laneUrgency'
 import { classifyLaneOrigin, matchesLaneOrigin, type LaneOriginFilter } from './laneOrigin'
 import { isNodeUnread, parseIsoMs } from './unseenStatus'
 
@@ -21,6 +22,8 @@ export interface AttentionItem {
   group: 'needs-you' | 'unread'
   preview?: string
   eventAt?: number
+  /** True when the lane's task is urgent now. Urgent items lead their group. */
+  urgent?: boolean
   /** True when an unread item was read/clicked and is being held in place until Re-sort. */
   heldRead?: boolean
 }
@@ -66,8 +69,11 @@ function unreadPreview(status: AgentNodeStatus | undefined, row: LaneStatusRow |
   )
 }
 
+/** Urgent first, then newest first. */
 function sortNewestFirst(items: AttentionItem[]): AttentionItem[] {
   return items.sort((a, b) => {
+    const urgentDiff = Number(b.urgent === true) - Number(a.urgent === true)
+    if (urgentDiff !== 0) return urgentDiff
     const timeA = a.eventAt ?? -Infinity
     const timeB = b.eventAt ?? -Infinity
     if (timeA !== timeB) return timeB > timeA ? 1 : -1
@@ -97,6 +103,7 @@ export function buildAttentionGroups(
       if (!matchesLaneOrigin(origin, originFilter)) continue
     }
     const title = taskDisplayTitle(node.title, node.titleAuto, tasks?.get(node.id)) || 'Terminal'
+    const urgent = isLaneUrgent(tasks?.get(node.id), row) || undefined
     const isWorking =
       status?.state === 'working' ||
       (status?.antigravity?.active && status.antigravity.turn === 'working')
@@ -111,7 +118,8 @@ export function buildAttentionGroups(
         title,
         group: 'needs-you',
         preview: needsYouPreview(status, row),
-        eventAt: itemTimestamp(status, row)
+        eventAt: itemTimestamp(status, row),
+        urgent
       })
       continue
     }
@@ -122,7 +130,8 @@ export function buildAttentionGroups(
         title,
         group: 'unread',
         preview: unreadPreview(status, row),
-        eventAt: itemTimestamp(status, row)
+        eventAt: itemTimestamp(status, row),
+        urgent
       })
     }
   }
