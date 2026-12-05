@@ -86,23 +86,22 @@ describe('CardModal', () => {
         root.render(<CardModal session={session} board={localBoard} columnTitle="Release queue" onChangeBoard={onChangeBoard}
           onClose={vi.fn()} onOpenCanvas={vi.fn()} onRename={vi.fn()} onEditSticky={vi.fn()} onBrowserNav={vi.fn()} />)
       })
-      expect(fields()).toEqual({Workflow:'Agent tooling', Stage:'In progress', Urgency:'This week', Priority:'Unranked'})
+      expect(fields()).toEqual({Workflow:'Agent tooling', Stage:'In progress', Urgency:'This week'})
       expect(document.querySelector('.kanban-meta__urgency-reason')?.textContent).toBe('Work is active')
       expect(document.querySelector('.kanban-modal__column')?.textContent).toBe('Column · Release queue')
       expect(document.querySelector('.kanban-modal__task-link')?.getAttribute('href')).toBe('https://board.example/view?task=T-12')
-      expect(document.querySelector('.kanban-meta select, .kanban-meta .kanban-prio')).toBeNull()
+      // The strip holds the task's facts and one switch. Members, labels, due date and category are gone.
+      expect(document.querySelector('.kanban-meta select, .kanban-meta input, .kanban-avatar')).toBeNull()
+      expect([...document.querySelectorAll('.kanban-meta__label')].map(label => label.textContent)).toEqual(['Urgent'])
       act(() => useExternalBoard.setState({ tasks: new Map([[session.id, { ...task, stage:'Waiting', urgency:'Now', priority:'P2' }]]) }))
       expect(fields()).toEqual({Workflow:'Agent tooling', Stage:'Waiting', Urgency:'Now', Priority:'P2'})
       act(() => useExternalBoard.setState({available:false, tasks:new Map()}))
       expect(fields()).toEqual({'Work board':'Work board unavailable'})
-      const localCategory = document.querySelector<HTMLSelectElement>('.kanban-meta select')!
-      expect(localCategory.labels?.[0].textContent).toBe('Local category')
-      expect(localCategory.value).toBe('research')
-      const high = [...document.querySelectorAll<HTMLButtonElement>('.kanban-meta .kanban-prio')].find(b => b.textContent === 'High')!
-      act(() => high.click())
-      expect(onChangeBoard.mock.lastCall?.[0].meta[0].priority).toBe('high')
-      act(() => useExternalBoard.setState({url:null}))
-      expect(document.querySelector<HTMLSelectElement>('.kanban-meta select')?.labels?.[0].textContent).toBe('Category')
+      // One click marks the card urgent, whether or not the Work Board can be reached.
+      const urgent = document.querySelector<HTMLButtonElement>('.kanban-meta .kanban-prio')!
+      expect([urgent.textContent, urgent.getAttribute('aria-pressed')]).toEqual(['Mark urgent', 'false'])
+      act(() => urgent.click())
+      expect(onChangeBoard.mock.lastCall?.[0].meta[0].priority).toBe('urgent')
     } finally {
       act(() => { root.unmount(); useExternalBoard.setState(externalState); useProjects.setState(projectState) })
     }

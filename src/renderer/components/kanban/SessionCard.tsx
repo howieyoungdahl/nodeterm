@@ -40,6 +40,8 @@ interface SessionCardProps {
   laneUnseen?: boolean
   /** True when this card was read/clicked in the current Lanes view and is held in place until Re-sort. */
   laneHeldRead?: boolean
+  /** The lane is urgent now: marked by the person, or by the Work Board or the lane recorder. */
+  laneUrgent?: boolean
   priorityNow?: number
   supportingSessions?: KanbanSession[]
   urgentSupportingCount?: number
@@ -62,7 +64,7 @@ interface SessionCardProps {
 }
 
 export const SessionCard = memo(function SessionCard({
-  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
+  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, laneUrgent = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
   workspaceSessionId = 'local', parent, childIds, indented, onOpenParent, supportingSessions = [], urgentSupportingCount = 0, supportsExpanded = false, onToggleSupport
 }: SessionCardProps) {
   // THIS card's agent status, subscribed per card rather than threaded down from the board.
@@ -220,6 +222,9 @@ export const SessionCard = memo(function SessionCard({
           </button>
         </div>
       ) : null}
+      {laneUrgent && <div className="kanban-card__urgent-row">
+        <span className="kanban-card__urgent" title="Urgent: first in its column">URGENT</span>
+      </div>}
       <div className="kanban-card__row">
         <span className="kanban-card__nodedot" style={{ background: session.color }} />
         <button type="button" className="kanban-card__title" onClick={e => {
@@ -274,7 +279,7 @@ export const SessionCard = memo(function SessionCard({
           {/* Labels share the priority/due/avatars row (left); the meta chips hug the right. */}
           <LabelChips labels={labels} size="sm" className="kanban-card__metalabels" />
           <div className="kanban-card__metaright">
-            {priority !== undefined && PRIO_COLOR[priority] && (
+            {priority !== undefined && PRIO_COLOR[priority] && !(priority === 'medium' && meta?.priority === undefined) && (
               <span
                 className="kanban-due kanban-prio-chip"
                 title={meta?.priority !== undefined || meta?.priorityManual ? 'Manual urgency override' : automaticUrgency?.reason}

@@ -11,6 +11,8 @@ import {
   type AttentionItem,
   type AttentionNodeInput
 } from '../lib/attentionRail'
+import { markedUrgentIds } from '../lib/laneUrgency'
+import { useShallow } from 'zustand/react/shallow'
 
 const EMPTY_PINNED_ATTENTION: readonly AttentionItem[] = []
 
@@ -41,6 +43,9 @@ export const AttentionRail = memo(function AttentionRail({
     s.project === activeProjectId ? s.laneStatus : undefined
   )
   const tasks = useExternalBoard((s) => (s.project === activeProjectId ? s.tasks : undefined))
+  const markedUrgentList = useProjects(useShallow((s) =>
+    markedUrgentIds(s.projects.find((p) => p.id === activeProjectId)?.kanban)))
+  const markedUrgent = useMemo(() => new Set(markedUrgentList), [markedUrgentList])
 
   const [collapsed, setCollapsed] = useState(defaultCollapsed)
   const [sortRev, setSortRev] = useState(0)
@@ -50,15 +55,15 @@ export const AttentionRail = memo(function AttentionRail({
   const now = controlledNow ?? tickNow
 
   const allGroups = useMemo(
-    () => buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, 'all', lastUserInputById),
-    [nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById]
+    () => buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, 'all', lastUserInputById, markedUrgent),
+    [nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById, markedUrgent]
   )
   const groups = useMemo(
     () =>
       originFilter === 'all'
         ? allGroups
-        : buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, originFilter, lastUserInputById),
-    [originFilter, allGroups, nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById]
+        : buildAttentionGroups(nodes, statusById, lastSeenById, laneStatus, tasks, originFilter, lastUserInputById, markedUrgent),
+    [originFilter, allGroups, nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById, markedUrgent]
   )
   const stabilizedUnread = useMemo(() => {
     const scope = `${activeProjectId}\0${originFilter}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}`
@@ -141,6 +146,7 @@ export const AttentionRail = memo(function AttentionRail({
           title={`Focus ${item.title}`}
         >
           <div className="attention-rail__item-head">
+            {item.urgent && <span className="attention-rail__urgent" title="Urgent: listed first">URGENT</span>}
             <span className="attention-rail__item-title">{item.title}</span>
             {item.heldRead && (
               <span className="attention-rail__read-pill" title="Read — held in place until Re-sort">

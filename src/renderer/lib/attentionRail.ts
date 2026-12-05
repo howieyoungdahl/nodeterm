@@ -88,7 +88,8 @@ export function buildAttentionGroups(
   laneStatus?: LaneStatus,
   tasks?: ReadonlyMap<string, ExternalTask>,
   originFilter: LaneOriginFilter = 'all',
-  lastUserInputById?: Readonly<Record<string, number>>
+  lastUserInputById?: Readonly<Record<string, number>>,
+  markedUrgent?: ReadonlySet<string>
 ): AttentionGroups {
   const laneRows = new Map(laneStatus?.rows.map((row) => [row.node, row]))
   const collectedAt = laneStatus?.collected_at
@@ -103,7 +104,7 @@ export function buildAttentionGroups(
       if (!matchesLaneOrigin(origin, originFilter)) continue
     }
     const title = taskDisplayTitle(node.title, node.titleAuto, tasks?.get(node.id)) || 'Terminal'
-    const urgent = isLaneUrgent(tasks?.get(node.id), row) || undefined
+    const urgent = markedUrgent?.has(node.id) || isLaneUrgent(tasks?.get(node.id), row) || undefined
     const isWorking =
       status?.state === 'working' ||
       (status?.antigravity?.active && status.antigravity.turn === 'working')

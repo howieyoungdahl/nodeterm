@@ -594,14 +594,14 @@ export const KanbanView = memo(function KanbanView({
         sortMode: laneSortMode,
         liveTurnAt: antigravityTurnAt,
         titleOf: (card) => taskDisplayTitle(card.title, card.titleAuto, externalTasks.get(card.id)),
-        isUrgent: (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id))
+        isUrgent: (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id))
       })
       const effectiveUnread = new Set<string>()
       for (const card of own) {
         if (unreadIds.has(card.id) || laneRows.get(card.id)?.unseen === true) effectiveUnread.add(card.id)
       }
       // A lane that becomes urgent, or stops being urgent, moves at once: its ids are part of the scope.
-      const urgentIds = own.filter(card => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id))).map(card => card.id).sort().join(',')
+      const urgentIds = own.filter(card => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id))).map(card => card.id).sort().join(',')
       const pinScope = `${projectId}\0${laneOrigin}\0${laneSortMode}\0${laneSortRev}\0${laneStatus ? 'loaded' : 'live'}\0${urgentIds}`
       const prevPins = lanePinsScopeRef.current === pinScope ? lanePinsRef.current : EMPTY_LANE_PINS
       const stabilized = stabilizeLaneColumns(placed.columns, prevPins, effectiveUnread)
@@ -734,6 +734,7 @@ export const KanbanView = memo(function KanbanView({
         laneModel={laneModels.labels.get(s.id)}
         laneUnseen={isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
         laneHeldRead={laneMode && heldReadIds.has(s.id)}
+        laneUrgent={laneMode && isLaneUrgent(externalTasks.get(s.id), laneRows.get(s.id), metaOf(s.id))}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}
         labels={labelsOf(s.id)}
@@ -830,7 +831,11 @@ export const KanbanView = memo(function KanbanView({
       ...(workflowBoard && !laneMode ? [{ label: 'Open workflow board', icon: <IconExternal />, onClick: () => {
         window.open(taskBoardHref(workflowBoard, externalTasks.get(nodeId)?.task), '_blank', 'noopener,noreferrer')
       }}] : []),
-      ...(!workflowBoard ? [{ type: 'submenu' as const, label: 'Priority', children: [
+      ...(laneMode ? [cardMeta(board, nodeId)?.priority === 'urgent'
+        ? { label: 'Clear urgent', onClick: () => commit(setCardPriority(board, nodeId, null)) }
+        : { label: 'Mark urgent', icon: <span style={{ color: '#ff453a' }}>●</span>,
+            onClick: () => commit(setCardPriority(board, nodeId, 'urgent')) }] : []),
+      ...(!workflowBoard && !laneMode ? [{ type: 'submenu' as const, label: 'Priority', children: [
         ...PRIORITIES.map(priority => ({
           label: priority.label,
           icon: <span style={{ color: priority.color }}>●</span>,
