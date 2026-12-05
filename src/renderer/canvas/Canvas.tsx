@@ -193,6 +193,7 @@ import {
   nextAttentionNodeId,
   type AttentionNodeInput
 } from '../lib/attentionRail'
+import { markedUrgentIds } from '../lib/laneUrgency'
 import { isNodeUnread } from '../lib/unseenStatus'
 import type { SessionNodeInput } from '../lib/sessionList'
 import { liveProjectJumpTarget, projectJumpDigit } from '../lib/projectJump'
@@ -6879,7 +6880,8 @@ export function Canvas() {
       laneStatus,
       tasks,
       originFilter,
-      lastUserInputById
+      lastUserInputById,
+      new Set(markedUrgentIds(useProjects.getState().projects.find((p) => p.id === projId)?.kanban))
     )
     const selectedId = nodesRef.current.find((n) => n.selected)?.id
     const currentId = selectedId ?? activeId ?? lastAttentionJumpRef.current

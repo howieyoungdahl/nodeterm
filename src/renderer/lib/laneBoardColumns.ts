@@ -43,6 +43,8 @@ export interface LanePinEntry {
   column: LaneColumnId
   index: number
   wasUnread: boolean
+  /** Whether the lane was urgent when it was placed. A change re-places the card. */
+  urgent?: boolean
 }
 
 export interface StabilizedLaneBoard<Card extends { id: string }> {
@@ -196,26 +198,28 @@ export function laneBoardColumns<Card extends { id: string }>(
  * Holds already-placed cards in their exact column and slot while the user clicks/reads through
  * the Lanes board so marking an unread card read never makes it vanish from `Unseen replies` or
  * jump to the bottom of a column. Real state transitions (`working`, `needs-you`, `replaced`, or a
- * newly unread reply arriving) still move normally; clicking Re-sort or changing the sort order
- * passes an empty `prevPins` map to re-sort cleanly.
+ * newly unread reply arriving) still move normally, and a lane that becomes urgent moves to the top
+ * of its column by itself; clicking Re-sort or changing the sort order passes an empty `prevPins`
+ * map to re-sort cleanly.
  */
 export function stabilizeLaneColumns<Card extends { id: string }>(
   freshColumns: Array<{ id: LaneColumnId; title: string; cards: Card[] }>,
   prevPins: ReadonlyMap<string, LanePinEntry>,
-  unreadIds: ReadonlySet<string>
+  unreadIds: ReadonlySet<string>,
+  isUrgent: (card: Card) => boolean = () => false
 ): StabilizedLaneBoard<Card> {
   if (prevPins.size === 0) {
     const nextPins = new Map<string, LanePinEntry>()
     for (const column of freshColumns) {
       column.cards.forEach((card, index) => {
-        nextPins.set(card.id, { column: column.id, index, wasUnread: unreadIds.has(card.id) })
+        nextPins.set(card.id, { column: column.id, index, wasUnread: unreadIds.has(card.id), urgent: isUrgent(card) })
       })
     }
     return { columns: freshColumns, nextPins, heldReadIds: new Set(), needsResort: false }
   }
 
   const pinnedByCol = new Map<LaneColumnId, Array<{ card: Card; pinIndex: number; wasUnread: boolean }>>()
-  const enteredByCol = new Map<LaneColumnId, Array<{ card: Card; naturalIndex: number }>>()
+  const enteredByCol = new Map<LaneColumnId, Array<{ card: Card; naturalIndex: number; urgent: boolean }>>()
   for (const column of freshColumns) {
     pinnedByCol.set(column.id, [])
     enteredByCol.set(column.id, [])
@@ -226,6 +230,7 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
     column.cards.forEach((card, naturalIndex) => {
       const pin = prevPins.get(card.id)
       const isUnreadNow = unreadIds.has(card.id)
+      const urgent = isUrgent(card)
       if (
         pin &&
         pin.column === 'unseen-replies' &&
@@ -237,11 +242,12 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
         // Left Unseen replies only because it was marked seen/read: keep it right where it was clicked.
         pinnedByCol.get('unseen-replies')!.push({ card, pinIndex: pin.index, wasUnread: true })
         heldReadIds.add(card.id)
-      } else if (pin && pin.column === column.id) {
+      } else if (pin && pin.column === column.id && Boolean(pin.urgent) === urgent) {
         pinnedByCol.get(column.id)!.push({ card, pinIndex: pin.index, wasUnread: pin.wasUnread || isUnreadNow })
         if (pin.wasUnread && !isUnreadNow) heldReadIds.add(card.id)
       } else {
-        enteredByCol.get(column.id)!.push({ card, naturalIndex })
+        // New to this column, or its urgency changed where it sat: it is placed afresh.
+        enteredByCol.get(column.id)!.push({ card, naturalIndex, urgent })
       }
     })
   }
@@ -251,13 +257,20 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
   const columns = freshColumns.map((freshCol) => {
     const pinned = pinnedByCol.get(freshCol.id)!.sort((a, b) => a.pinIndex - b.pinIndex)
     const entered = enteredByCol.get(freshCol.id)!.sort((a, b) => a.naturalIndex - b.naturalIndex)
-    const merged: Card[] = [...pinned.map((p) => p.card), ...entered.map((e) => e.card)]
+    // A card placed afresh joins below the ones held in place, unless its lane is urgent: an
+    // urgent card goes above everything held. Only that card moves; nothing held is released.
+    const merged: Card[] = [
+      ...entered.filter((e) => e.urgent).map((e) => e.card),
+      ...pinned.map((p) => p.card),
+      ...entered.filter((e) => !e.urgent).map((e) => e.card)
+    ]
     const wasUnreadById = new Map(pinned.map((p) => [p.card.id, p.wasUnread]))
     merged.forEach((card, index) => {
       nextPins.set(card.id, {
         column: freshCol.id,
         index,
-        wasUnread: wasUnreadById.get(card.id) ?? unreadIds.has(card.id)
+        wasUnread: wasUnreadById.get(card.id) ?? unreadIds.has(card.id),
+        urgent: isUrgent(card)
       })
     })
     if (!needsResort) {

@@ -121,7 +121,10 @@ export class OrganizationJournal {
    * `liveNodeIds` must name every card in every project: a card it omits is treated as gone.
    */
   prune(state: OrganizationJournalState, liveNodeIds: ReadonlySet<string>): number {
-    const keys = Object.keys(state.creations)
+    // Keys come back in the order they were written, except keys made only of digits, which a
+    // JavaScript object always lists first whatever their age. Those are left out: their age cannot
+    // be told, so they are never forgotten here.
+    const keys = Object.keys(state.creations).filter((key) => !/^\d+$/.test(key))
     let removed = 0
     for (const key of keys.slice(0, Math.max(0, keys.length - ORGANIZATION_CREATION_KEEP))) {
       const creation = state.creations[key]

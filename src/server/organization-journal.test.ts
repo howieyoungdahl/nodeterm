@@ -45,3 +45,12 @@ it('forgets nothing while the journal is no larger than what it always keeps', (
   expect(Object.keys(state.creations)).toHaveLength(ORGANIZATION_CREATION_KEEP)
   expect(Object.keys(state.receipts)).toHaveLength(ORGANIZATION_CREATION_KEEP)
 })
+
+it('never forgets a creation whose key is all digits, because its age cannot be told', () => {
+  const state = journalWith(ORGANIZATION_CREATION_KEEP + 3)
+  // Written last, yet a JavaScript object lists an all-digit key first.
+  state.creations['20261205'] = { id: 'c-digits', nodeId: 'term-digits', projectId: 'p1', fingerprint: 'f'.repeat(64), assistant: true, stage: 'finished', outcome: 'success' }
+  expect(Object.keys(state.creations)[0]).toBe('20261205')
+  expect(new OrganizationJournal('unused').prune(state, new Set())).toBe(3)
+  expect(state.creations['20261205']).toBeDefined()
+})
