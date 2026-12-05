@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ExternalTask, LaneStatus } from '@shared/external-task-board'
-import { buildAttentionGroups } from './attentionRail'
+import { buildAttentionGroups, stabilizeAttentionUnread, type AttentionItem } from './attentionRail'
 
 const task = (nodeId: string, urgent: boolean): ExternalTask =>
   ({ nodeId, task: 'W-1', workflow: null, stage: 'Doing', urgency: urgent ? 'Now' : 'Later', urgent, reason: null, priority: null })
@@ -22,4 +22,13 @@ it('lists urgent lanes first in Needs you and in Unread, ahead of newer ordinary
   expect(groups.needsYou.map(item => item.nodeId)).toEqual(['ask-old-urgent', 'ask-new'])
   expect(groups.unread.map(item => item.nodeId)).toEqual(['reply-old-urgent', 'reply-new'])
   expect(groups.orderedIds).toEqual(['ask-old-urgent', 'ask-new', 'reply-old-urgent', 'reply-new'])
+})
+
+it('puts an urgent reply that arrives while others are held above them, and an ordinary one below', () => {
+  const item = (nodeId: string, urgent?: boolean): AttentionItem => ({ nodeId, title: nodeId, group: 'unread', urgent })
+  const held = [item('held-a'), item('held-b')]
+  const nodeById = new Map(['held-a', 'held-b', 'rush', 'late'].map((id) => [id, { id, title: id }]))
+  const result = stabilizeAttentionUnread(
+    [item('rush', true), item('late'), item('held-a'), item('held-b')], held, new Set(), nodeById, {}, new Map())
+  expect(result.items.map((entry) => entry.nodeId)).toEqual(['rush', 'held-a', 'held-b', 'late'])
 })

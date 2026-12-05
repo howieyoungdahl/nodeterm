@@ -223,6 +223,12 @@ describe('AttentionRail', () => {
       stage: 'Doing', urgency: 'Now', urgent: true, reason: null, priority: null }]]) }))
     expect(order()).toEqual(['oldest', 'newest', 'middle'])
     expect(host.querySelector('[data-node-id="oldest"] .attention-rail__urgent')?.textContent).toBe('URGENT')
+    // Reading the urgent reply, then another, holds both in place: nothing re-sorts or disappears.
+    const read = () => [...host.querySelectorAll('.attention-rail__item--read')].map((item) => item.getAttribute('data-node-id'))
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="oldest"] .attention-rail__mark-seen')!.click())
+    expect([order(), read()]).toEqual([['oldest', 'newest', 'middle'], ['oldest']])
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="middle"] .attention-rail__mark-seen')!.click())
+    expect([order(), read()]).toEqual([['oldest', 'newest', 'middle'], ['oldest', 'middle']])
   })
 
   it('filters Needs you and Unread replies by card origin and shows an empty-state reset when the active origin has 0 items', () => {

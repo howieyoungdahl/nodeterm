@@ -11,7 +11,7 @@ import {
   type AttentionItem,
   type AttentionNodeInput
 } from '../lib/attentionRail'
-import { markedUrgentIds } from '../lib/laneUrgency'
+import { isLaneUrgent, markedUrgentIds } from '../lib/laneUrgency'
 import { useShallow } from 'zustand/react/shallow'
 
 const EMPTY_PINNED_ATTENTION: readonly AttentionItem[] = []
@@ -66,16 +66,18 @@ export const AttentionRail = memo(function AttentionRail({
     [originFilter, allGroups, nodes, statusById, lastSeenById, laneStatus, tasks, lastUserInputById, markedUrgent]
   )
   const stabilizedUnread = useMemo(() => {
-    // A lane that becomes urgent, or stops being urgent, moves at once: its ids are part of the scope.
-    const urgentIds = groups.unread.filter((item) => item.urgent).map((item) => item.nodeId).sort().join(',')
+    const laneRows = new Map(laneStatus?.rows.map((r) => [r.node, r]))
+    // A lane that becomes urgent, or stops being urgent, moves at once: every urgent lane's id is part
+    // of the scope, read or not, so reading an urgent reply changes nothing and it stays held in place.
+    const urgentIds = nodes.filter((n) => markedUrgent.has(n.id) || isLaneUrgent(tasks?.get(n.id), laneRows.get(n.id)))
+      .map((n) => n.id).sort().join(',')
     const scope = `${activeProjectId}\0${originFilter}\0${sortRev}\0${laneStatus ? 'loaded' : 'live'}\0${urgentIds}`
     const prevPinned = pinnedScopeRef.current === scope ? pinnedUnreadRef.current : EMPTY_PINNED_ATTENTION
     const needsYouIds = new Set(groups.needsYou.map((item) => item.nodeId))
     const nodeById = new Map(nodes.map((n) => [n.id, n]))
-    const laneRows = new Map(laneStatus?.rows.map((r) => [r.node, r]))
     const result = stabilizeAttentionUnread(groups.unread, prevPinned, needsYouIds, nodeById, statusById, laneRows)
     return { ...result, scope }
-  }, [activeProjectId, originFilter, sortRev, laneStatus, groups, nodes, statusById])
+  }, [activeProjectId, originFilter, sortRev, laneStatus, groups, nodes, statusById, tasks, markedUrgent])
 
   useLayoutEffect(() => {
     pinnedScopeRef.current = stabilizedUnread.scope

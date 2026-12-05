@@ -282,9 +282,9 @@ export function setCardPriority(
 }
 
 /**
- * Clears a person's urgent mark and leaves no trace of it: the card goes back to exactly what it
- * was before the mark, automatic urgency included. `setCardPriority(…, null)` instead records an
- * explicit clear, which suppresses the automatic level.
+ * Clears a person's urgent mark and leaves no priority state behind, so the card's automatic
+ * urgency applies again and every other field it carried is kept. `setCardPriority(…, null)`
+ * instead records an explicit clear, which suppresses the automatic level.
  */
 export function clearCardUrgent(k: ProjectKanban, nodeId: string): ProjectKanban {
   const cur = cardMeta(k, nodeId)

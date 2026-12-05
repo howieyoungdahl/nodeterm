@@ -205,16 +205,14 @@ export function stabilizeAttentionUnread(
     }
   }
 
-  for (const live of liveUnread) {
-    if (!keptIds.has(live.nodeId)) {
-      kept.push(live)
-      keptIds.add(live.nodeId)
-    }
-  }
+  // A reply that arrives while others are held joins at the bottom, unless its lane is urgent:
+  // an urgent arrival goes above everything held.
+  const arrivals = liveUnread.filter((live) => !keptIds.has(live.nodeId))
+  const items = [...arrivals.filter((live) => live.urgent), ...kept, ...arrivals.filter((live) => !live.urgent)]
 
   return {
-    items: kept,
-    nextPinned: kept,
+    items,
+    nextPinned: items,
     heldReadCount
   }
 }
