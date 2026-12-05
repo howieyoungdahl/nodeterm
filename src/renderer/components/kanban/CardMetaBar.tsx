@@ -1,30 +1,6 @@
-import { useMemo, useState } from 'react'
-import type { BoardLogAuthor, KanbanPriority, ProjectKanban } from '@shared/types'
-import { cardMeta, labelsForCard, setCardCategory, setCardDue, setCardPriority, toggleAssignee } from '../../lib/kanban'
-import { TASK_CATEGORIES, type TaskCategory } from '@shared/task-planning'
-import { LabelChips } from './LabelChips'
-import { LabelPicker } from './LabelPicker'
-import { useShallow } from 'zustand/react/shallow'
-import { loadIdentity, selectFaces, usePresence } from '../../state/presence'
-import { useBoardLog } from '../../state/boardLog'
-import { useProjects } from '../../state/projects'
+import type { KanbanPriority, ProjectKanban } from '@shared/types'
+import { cardMeta, clearCardUrgent, setCardPriority } from '../../lib/kanban'
 import type { ProjectTaskLink } from '../../state/externalTaskBoard'
-
-const initialOf = (name: string): string => (name.trim()[0] ?? '?').toUpperCase()
-
-export const PRIORITIES: Array<{ id: KanbanPriority; label: string; color: string }> = [
-  { id: 'low', label: 'Low', color: '#8e8e93' },
-  { id: 'medium', label: 'Medium', color: '#ffd60a' },
-  { id: 'high', label: 'High', color: '#ff9f0a' },
-  { id: 'urgent', label: 'Urgent', color: '#ff453a' }
-]
-
-/** Local-wallclock value for a datetime-local input (its value is timezone-less). */
-function toLocalInput(ts: number): string {
-  const d = new Date(ts)
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
-}
 
 interface CardMetaBarProps {
   nodeId: string
@@ -33,41 +9,25 @@ interface CardMetaBarProps {
   onChange: (next: ProjectKanban) => void
 }
 
-/** Trello-style Members / Due date strip under the modal header. The assignable pool is
- *  everyone the session can NAME: me (presence identity), live presence peers, and every
- *  author already seen in the board log — no separate membership system. */
+const URGENT_COLOR = '#ff453a'
+
+/** The four-level scale survives only in the canvas-group board's right-click menu. */
+export const PRIORITIES: Array<{ id: KanbanPriority; label: string; color: string }> = [
+  { id: 'low', label: 'Low', color: '#8e8e93' },
+  { id: 'medium', label: 'Medium', color: '#ffd60a' },
+  { id: 'high', label: 'High', color: '#ff9f0a' },
+  { id: 'urgent', label: 'Urgent', color: URGENT_COLOR }
+]
+
+/**
+ * The strip under the modal header: what the Work Board says about this card's task, and the one
+ * switch the person owns. An urgent card leads its lane column and the attention rail.
+ */
 export function CardMetaBar({ nodeId, board, onChange, external }: CardMetaBarProps) {
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const [labelsOpen, setLabelsOpen] = useState(false)
-  const meta = cardMeta(board, nodeId)
-  const labels = labelsForCard(board, nodeId)
-  const projectId = useProjects((s) => s.activeProjectId)
-  const plannedCategory = useProjects(s => s.projects.find(p => p.id === projectId)?.nodes.find(n => n.id === nodeId)?.taskPlanning?.category)
-  const logEntries = useBoardLog((s) => s.entriesFor(projectId))
-  // selectFaces + useShallow, NOT selectOthers: the pool only needs name+color, and applyDiff
-  // replaces the whole PeerState on every cursor patch (~20/s per peer) — subscribing to
-  // PeerState re-rendered the open card modal at cursor rate. Faces are cursor-immune.
-  const peers = usePresence(useShallow(selectFaces))
-
-  const pool = useMemo(() => {
-    const seen = new Map<string, BoardLogAuthor>()
-    const add = (a: { name?: string; color?: string } | null | undefined): void => {
-      if (a?.name && a.color && !seen.has(a.name)) seen.set(a.name, { name: a.name, color: a.color })
-    }
-    add(loadIdentity() ?? { name: 'you', color: '#8e8e93' })
-    for (const p of peers) add(p)
-    for (const e of logEntries) add(e.author)
-    return [...seen.values()]
-  }, [peers, logEntries])
-
-  const assignees = meta?.assignees ?? []
-  const due = meta?.dueAt
-  const overdue = due !== undefined && due < Date.now()
-  const priority = meta?.priority
-
+  const marked = cardMeta(board, nodeId)?.priority === 'urgent'
   const task = external?.task
   return (
-    <div className={external ? "kanban-meta kanban-meta--workflow" : "kanban-meta"}>
+    <div className={external ? 'kanban-meta kanban-meta--workflow' : 'kanban-meta'}>
       {external?.manageUrl && <a href={external.manageUrl} target="_blank" rel="noreferrer">
         {task?.manual ? 'Change manual task link…' : 'Link to task…'}
       </a>}
@@ -78,117 +38,29 @@ export function CardMetaBar({ nodeId, board, onChange, external }: CardMetaBarPr
           <div><dt>Stage</dt><dd>{task.stage}</dd></div>
           <div><dt>Urgency</dt><dd>{task.urgency ?? 'Unassigned'}</dd>
             {task.reason && <dd className="kanban-meta__urgency-reason">{task.reason}</dd>}</div>
-          <div><dt>Priority</dt><dd>{task.priority ?? 'Unranked'}</dd></div>
+          {task.priority && <div><dt>Priority</dt><dd>{task.priority}</dd></div>}
         </>}
       </dl>}
-      {!task && <div className="kanban-meta__group">
-        <label className="kanban-meta__label" htmlFor={`work-category-${nodeId}`}>{external ? 'Local category' : 'Category'}</label>
-        <select id={`work-category-${nodeId}`} value={meta?.category ?? plannedCategory ?? 'needs-classification'}
-          onChange={e => onChange(setCardCategory(board, nodeId, e.target.value as TaskCategory))}>
-          {TASK_CATEGORIES.map(category => <option key={category} value={category}>{external && category === 'needs-classification' ? 'Unassigned' : category.replaceAll('-', ' ')}</option>)}
-        </select>
-      </div>}
       <div className="kanban-meta__group">
-        <span className="kanban-meta__label">Members</span>
+        <span className="kanban-meta__label">Urgent</span>
         <div className="kanban-meta__row">
-          {assignees.map((a) => (
-            <button
-              key={a.name}
-              className="kanban-avatar"
-              style={{ background: a.color }}
-              title={`${a.name} — click to unassign`}
-              onClick={() => onChange(toggleAssignee(board, nodeId, a))}
-            >
-              {initialOf(a.name)}
-            </button>
-          ))}
           <button
-            className="kanban-avatar kanban-avatar--add"
-            title="Assign a member"
-            onClick={() => setPickerOpen((v) => !v)}
+            type="button"
+            aria-pressed={marked}
+            className={`kanban-prio${marked ? ' kanban-prio--on' : ''}`}
+            style={marked ? { background: `${URGENT_COLOR}2e`, borderColor: URGENT_COLOR, color: URGENT_COLOR } : undefined}
+            title={marked
+              ? 'Marked urgent: first in its lane column and in the attention rail. Click to clear.'
+              : 'Put this card first in its lane column and in the attention rail'}
+            onClick={() => onChange(marked ? clearCardUrgent(board, nodeId) : setCardPriority(board, nodeId, 'urgent'))}
           >
-            +
+            {marked ? 'Urgent · clear' : 'Mark urgent'}
           </button>
-          {pickerOpen && (
-            <div className="kanban-meta__picker">
-              {pool.map((p) => {
-                const on = assignees.some((a) => a.name === p.name)
-                return (
-                  <button key={p.name} onClick={() => onChange(toggleAssignee(board, nodeId, p))}>
-                    <span className="kanban-avatar" style={{ background: p.color }}>
-                      {initialOf(p.name)}
-                    </span>
-                    <span className="kanban-meta__pname">{p.name}</span>
-                    {on && <span className="kanban-meta__check">✓</span>}
-                  </button>
-                )
-              })}
-            </div>
+          {!marked && task?.urgent === true && (
+            <span className="kanban-meta__hint">Already first: the Work Board has this task as urgent now.</span>
           )}
         </div>
       </div>
-      <div className="kanban-meta__group">
-        <span className="kanban-meta__label">Labels</span>
-        <div className="kanban-meta__row kanban-meta__row--labels">
-          <LabelChips labels={labels} size="md" />
-          <button
-            className="kanban-avatar kanban-avatar--add"
-            title="Add label"
-            onClick={() => setLabelsOpen((v) => !v)}
-          >
-            +
-          </button>
-          {labelsOpen && (
-            <>
-              <div className="label-picker__scrim" onMouseDown={() => setLabelsOpen(false)} />
-              <div className="label-picker__pop">
-                <LabelPicker board={board} nodeId={nodeId} onChange={onChange} />
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-      <div className="kanban-meta__group">
-        <span className="kanban-meta__label">Due date</span>
-        <div className="kanban-meta__row">
-          <input
-            type="datetime-local"
-            className="kanban-meta__due"
-            value={due !== undefined ? toLocalInput(due) : ''}
-            onChange={(e) =>
-              onChange(
-                setCardDue(board, nodeId, e.target.value ? new Date(e.target.value).getTime() : null)
-              )
-            }
-          />
-          {overdue && <span className="kanban-due kanban-due--overdue">Overdue</span>}
-          {due !== undefined && (
-            <button
-              className="kanban-meta__clear"
-              title="Clear due date"
-              onClick={() => onChange(setCardDue(board, nodeId, null))}
-            >
-              ✕
-            </button>
-          )}
-        </div>
-      </div>
-      {!task && <div className="kanban-meta__group">
-        <span className="kanban-meta__label">{external ? 'Local priority' : 'Priority'}</span>
-        <div className="kanban-meta__row">
-          {PRIORITIES.map((pr) => (
-            <button
-              key={pr.id}
-              className={`kanban-prio${priority === pr.id ? ' kanban-prio--on' : ''}`}
-              style={priority === pr.id ? { background: `${pr.color}2e`, borderColor: pr.color, color: pr.color } : undefined}
-              title={priority === pr.id ? `${pr.label} — click to clear` : pr.label}
-              onClick={() => onChange(setCardPriority(board, nodeId, priority === pr.id ? null : pr.id))}
-            >
-              {pr.label}
-            </button>
-          ))}
-        </div>
-      </div>}
     </div>
   )
 }

@@ -6,6 +6,8 @@ import type { NodeOrganization } from '../shared/kanban-organization'
 
 export const ORGANIZATION_AUDIT_LIMIT = 20
 export const ORGANIZATION_CREATION_LIMIT = 25_000
+/** The newest creations are kept whatever became of their card, so a prompt retry still replays. */
+export const ORGANIZATION_CREATION_KEEP = 500
 export interface CreationReservation {
   id: string
   nodeId: string
@@ -109,6 +111,36 @@ export class OrganizationJournal {
     // Never discard an event still awaiting publication or a write with an uncertain outcome.
     if (rows.length >= ORGANIZATION_AUDIT_LIMIT && (!rows[0].published || !rows[0].committed)) throw new Error('organization_audit_full')
     state.receipts[receipt.nodeId] = [...rows.slice(-(ORGANIZATION_AUDIT_LIMIT - 1)), receipt]
+  }
+
+  /**
+   * Forget finished creations whose card no longer exists, beyond the newest
+   * ORGANIZATION_CREATION_KEEP, together with that card's audit rows and expected position. The
+   * file otherwise grows by one creation per card ever opened, is rewritten whole several times
+   * per creation, and refuses every new card once it reaches ORGANIZATION_CREATION_LIMIT.
+   * `liveNodeIds` must name every card in every project: a card it omits is treated as gone.
+   */
+  prune(state: OrganizationJournalState, liveNodeIds: ReadonlySet<string>): number {
+    const keys = Object.keys(state.creations)
+    let removed = 0
+    for (const key of keys.slice(0, Math.max(0, keys.length - ORGANIZATION_CREATION_KEEP))) {
+      const creation = state.creations[key]
+      if (creation.stage !== 'finished' || liveNodeIds.has(creation.nodeId)) continue
+      delete state.creations[key]
+      removed++
+    }
+    if (!removed) return 0
+    const kept = new Set(Object.values(state.creations).map((creation) => creation.nodeId))
+    for (const [nodeId, rows] of Object.entries(state.receipts)) {
+      if (kept.has(nodeId) || liveNodeIds.has(nodeId)) continue
+      // Never discard an event still awaiting publication or a write with an uncertain outcome.
+      if (rows.some((row) => !row.published || !row.committed)) continue
+      delete state.receipts[nodeId]
+    }
+    for (const nodeId of Object.keys(state.placements ?? {})) {
+      if (!kept.has(nodeId) && !liveNodeIds.has(nodeId) && !state.receipts[nodeId]) delete state.placements![nodeId]
+    }
+    return removed
   }
 
   /** Advance only positions explained by this durable operation; never adopt other observed drift. */

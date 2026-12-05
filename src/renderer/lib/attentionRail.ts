@@ -2,6 +2,7 @@ import type { ExternalTask, LaneStatus, LaneStatusRow } from '@shared/external-t
 import type { AgentNodeStatus } from '../state/agentStatus'
 import { taskDisplayTitle } from '../state/externalTaskBoard'
 import { laneCardSummary } from './laneBoardColumns'
+import { isLaneUrgent } from './laneUrgency'
 import { classifyLaneOrigin, matchesLaneOrigin, type LaneOriginFilter } from './laneOrigin'
 import { isNodeUnread, parseIsoMs } from './unseenStatus'
 
@@ -21,6 +22,8 @@ export interface AttentionItem {
   group: 'needs-you' | 'unread'
   preview?: string
   eventAt?: number
+  /** True when the lane's task is urgent now. Urgent items lead their group. */
+  urgent?: boolean
   /** True when an unread item was read/clicked and is being held in place until Re-sort. */
   heldRead?: boolean
 }
@@ -66,8 +69,11 @@ function unreadPreview(status: AgentNodeStatus | undefined, row: LaneStatusRow |
   )
 }
 
+/** Urgent first, then newest first. */
 function sortNewestFirst(items: AttentionItem[]): AttentionItem[] {
   return items.sort((a, b) => {
+    const urgentDiff = Number(b.urgent === true) - Number(a.urgent === true)
+    if (urgentDiff !== 0) return urgentDiff
     const timeA = a.eventAt ?? -Infinity
     const timeB = b.eventAt ?? -Infinity
     if (timeA !== timeB) return timeB > timeA ? 1 : -1
@@ -82,7 +88,8 @@ export function buildAttentionGroups(
   laneStatus?: LaneStatus,
   tasks?: ReadonlyMap<string, ExternalTask>,
   originFilter: LaneOriginFilter = 'all',
-  lastUserInputById?: Readonly<Record<string, number>>
+  lastUserInputById?: Readonly<Record<string, number>>,
+  markedUrgent?: ReadonlySet<string>
 ): AttentionGroups {
   const laneRows = new Map(laneStatus?.rows.map((row) => [row.node, row]))
   const collectedAt = laneStatus?.collected_at
@@ -97,6 +104,7 @@ export function buildAttentionGroups(
       if (!matchesLaneOrigin(origin, originFilter)) continue
     }
     const title = taskDisplayTitle(node.title, node.titleAuto, tasks?.get(node.id)) || 'Terminal'
+    const urgent = markedUrgent?.has(node.id) || isLaneUrgent(tasks?.get(node.id), row) || undefined
     const isWorking =
       status?.state === 'working' ||
       (status?.antigravity?.active && status.antigravity.turn === 'working')
@@ -111,7 +119,8 @@ export function buildAttentionGroups(
         title,
         group: 'needs-you',
         preview: needsYouPreview(status, row),
-        eventAt: itemTimestamp(status, row)
+        eventAt: itemTimestamp(status, row),
+        urgent
       })
       continue
     }
@@ -122,7 +131,8 @@ export function buildAttentionGroups(
         title,
         group: 'unread',
         preview: unreadPreview(status, row),
-        eventAt: itemTimestamp(status, row)
+        eventAt: itemTimestamp(status, row),
+        urgent
       })
     }
   }
@@ -195,16 +205,14 @@ export function stabilizeAttentionUnread(
     }
   }
 
-  for (const live of liveUnread) {
-    if (!keptIds.has(live.nodeId)) {
-      kept.push(live)
-      keptIds.add(live.nodeId)
-    }
-  }
+  // A reply that arrives while others are held joins at the bottom, unless its lane is urgent:
+  // an urgent arrival goes above everything held.
+  const arrivals = liveUnread.filter((live) => !keptIds.has(live.nodeId))
+  const items = [...arrivals.filter((live) => live.urgent), ...kept, ...arrivals.filter((live) => !live.urgent)]
 
   return {
-    items: kept,
-    nextPinned: kept,
+    items,
+    nextPinned: items,
     heldReadCount
   }
 }

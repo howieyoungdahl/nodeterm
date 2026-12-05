@@ -22,6 +22,8 @@ export interface LaneStatusRow {
   state: 'working' | 'waiting' | 'parked' | 'done' | 'idle'
   model?: string
   area?: string
+  /** The recorder's verdict that this lane's task is urgent now. Urgent lanes sort first everywhere. */
+  urgent?: boolean
   next?: string
   parentNodeId?: string
   /** The recorder's own verdict that this lane waits on a person. Absent in older files. */

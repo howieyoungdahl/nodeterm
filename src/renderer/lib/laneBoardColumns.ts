@@ -35,6 +35,8 @@ export interface LaneBoardOptions<Card extends { id: string }> {
   liveTurnAt?: Readonly<Record<string, number>>
   /** Display title lookup used by `sortMode === 'title'`. */
   titleOf?: (card: Card) => string
+  /** Urgent cards lead their column in every sort order except `title`. */
+  isUrgent?: (card: Card) => boolean
 }
 
 export interface LanePinEntry {
@@ -109,6 +111,7 @@ function turnEndedMs(row: LaneStatusRow | undefined, liveMs?: number): number {
  *
  * Columns sort according to `options.sortMode` (default `unread`: unread/unseen first, then
  * freshest `turn_ended_at` descending, preserving original relative order as a tie-breaker).
+ * Cards `options.isUrgent` names lead their column ahead of that order, except under `title`.
  */
 export function laneBoardColumns<Card extends { id: string }>(
   cards: Card[],
@@ -120,6 +123,7 @@ export function laneBoardColumns<Card extends { id: string }>(
   const sortMode = options.sortMode ?? 'unread'
   const liveTurnAt = options.liveTurnAt
   const titleOf = options.titleOf
+  const isUrgent = options.isUrgent
   const columns = LANE_COLUMNS.map(column => ({ ...column, cards: [] as Card[] }))
   const byId = new Map<LaneColumnId, Card[]>(columns.map(column => [column.id, column.cards]))
   const indexOf = new Map<string, number>()
@@ -159,6 +163,10 @@ export function laneBoardColumns<Card extends { id: string }>(
         const cmp = titleOf(a).localeCompare(titleOf(b), undefined, { numeric: true, sensitivity: 'base' })
         if (cmp !== 0) return cmp
         return (indexOf.get(a.id) ?? 0) - (indexOf.get(b.id) ?? 0)
+      }
+      if (isUrgent) {
+        const urgentDiff = Number(isUrgent(b)) - Number(isUrgent(a))
+        if (urgentDiff !== 0) return urgentDiff
       }
       if (sortMode === 'unread') {
         const unreadDiff = Number(isCardUnread(b.id)) - Number(isCardUnread(a.id))

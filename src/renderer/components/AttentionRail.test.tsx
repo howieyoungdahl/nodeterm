@@ -202,6 +202,35 @@ describe('AttentionRail', () => {
     expect(matchesShortcut({ metaKey: false, ctrlKey: false, shiftKey: false, altKey: true, key: 'Dead', code: 'KeyN' }, 'Alt+N', true)).toBe(true)
   })
 
+  it('moves an unread lane to the top the moment it becomes urgent, without waiting for Re-sort', () => {
+    const nodes = [{ id: 'newest', title: 'Newest reply' }, { id: 'middle', title: 'Middle reply' }, { id: 'oldest', title: 'Oldest reply' }]
+    const order = () => [...host.querySelectorAll('.attention-rail__item')].map((item) => item.getAttribute('data-node-id'))
+    act(() => {
+      useAgentStatus.setState({
+        byId: {
+          newest: { state: 'done', unread: true, stateAt: NOW - 60_000, lastEventAt: NOW - 60_000 },
+          middle: { state: 'done', unread: true, stateAt: NOW - 120_000, lastEventAt: NOW - 120_000 },
+          oldest: { state: 'done', unread: true, stateAt: NOW - 180_000, lastEventAt: NOW - 180_000 }
+        },
+        lastSeenById: {},
+        lastUserInputById: {}
+      })
+      root.render(<AttentionRail nodes={nodes} onFocusNode={vi.fn()} onJumpNext={vi.fn()} now={NOW} />)
+    })
+    expect(order()).toEqual(['newest', 'middle', 'oldest'])
+    // The Work Board now has the oldest lane's task as urgent. The held order must not keep it last.
+    act(() => useExternalBoard.setState({ tasks: new Map([['oldest', { nodeId: 'oldest', task: 'T-1', workflow: null,
+      stage: 'Doing', urgency: 'Now', urgent: true, reason: null, priority: null }]]) }))
+    expect(order()).toEqual(['oldest', 'newest', 'middle'])
+    expect(host.querySelector('[data-node-id="oldest"] .attention-rail__urgent')?.textContent).toBe('URGENT')
+    // Reading the urgent reply, then another, holds both in place: nothing re-sorts or disappears.
+    const read = () => [...host.querySelectorAll('.attention-rail__item--read')].map((item) => item.getAttribute('data-node-id'))
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="oldest"] .attention-rail__mark-seen')!.click())
+    expect([order(), read()]).toEqual([['oldest', 'newest', 'middle'], ['oldest']])
+    act(() => host.querySelector<HTMLButtonElement>('[data-node-id="middle"] .attention-rail__mark-seen')!.click())
+    expect([order(), read()]).toEqual([['oldest', 'newest', 'middle'], ['oldest', 'middle']])
+  })
+
   it('filters Needs you and Unread replies by card origin and shows an empty-state reset when the active origin has 0 items', () => {
     const nodes = [
       { id: 'manual-unread', title: 'Manual lane' },

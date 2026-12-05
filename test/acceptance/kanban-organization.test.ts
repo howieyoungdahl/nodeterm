@@ -852,6 +852,16 @@ describe('native organization through HTTP, store and renderer', () => {
     expect((await request(`/opsapi/nodes/${created.body.id}/organization-undo`, { receiptId: update.body.receiptId, expectedRevision: (await store.load()).projects[0].revision })).status).toBe(409)
   })
 
+  it('writes no board-log line for a card created without a placement, and still settles its receipt', async () => {
+    const created = await create({ idempotencyKey: 'create-unplaced-0001', organizationPolicy: undefined, expectedRevision: undefined })
+    expect(created.status).toBe(201)
+    await request('/opsapi/organization/retry-events', {}, 'POST')
+    const entries = await new BoardLogStore({}).read(cwd, { all: true })
+    expect(entries.filter((entry) => entry.nodeId === created.body.id)).toEqual([])
+    const receipts = (await journal.read()).receipts[created.body.id]
+    expect(receipts.map((receipt) => [receipt.before.columnId, receipt.after.columnId, receipt.published])).toEqual([[null, null, true]])
+  }, serialIoTimeout)
+
   it('bounds audit receipts and retries stable board-log events without duplicates', async () => {
     const created = await create()
     for (let i = 0; i < ORGANIZATION_AUDIT_LIMIT + 3; i++) {

@@ -38,6 +38,9 @@ export function TaskPlanningBadge({ planning, nodeId, boardHasStatus }: { planni
   const urgency = assessTaskUrgency(value, Date.now())
   const level = meta?.priorityManual ? meta.priority : meta?.priority ?? urgency.level
   const reason = meta?.priority !== undefined || meta?.priorityManual ? 'Manual urgency override' : urgency.reason
+  // An unclassified card at the automatic default has nothing to say, so it draws no badge.
+  if ((meta?.category ?? value.category) === 'needs-classification' && level === 'medium' && meta?.priority === undefined &&
+    !value.stage && !value.blockedReason) return null
   return <span className="node-account-chip" title={`${meta?.categoryReason ?? value.categoryReason}. ${level ?? 'cleared'}: ${reason}${value.blockedReason ? `. Blocked: ${value.blockedReason}` : ''}`}>
     {(meta?.category ?? value.category).replaceAll('-', ' ')} / {level ?? 'urgency cleared'}
     {value.stage ? ` / ${value.stage}` : ''}{value.blockedReason ? ' / blocked' : ''}
