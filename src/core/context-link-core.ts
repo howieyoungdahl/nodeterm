@@ -64,13 +64,24 @@ const INSTR_START = '<!-- nodeterm:get-linked-context:start -->'
 const INSTR_END = '<!-- nodeterm:get-linked-context:end -->'
 
 /** Idempotently merge our marker-delimited block into a global instructions file
- *  (~/.codex/AGENTS.md, ~/.gemini/GEMINI.md). Everything outside the markers is preserved. */
+ *  (~/.codex/AGENTS.md, ~/.gemini/GEMINI.md). Everything outside the markers is preserved
+ *  and any duplicate marker pairs are stripped. */
 export function mergeInstructionsBlock(existing: string, block: string): string {
   const full = `${INSTR_START}\n${block.trim()}\n${INSTR_END}`
   const start = existing.indexOf(INSTR_START)
-  const end = existing.indexOf(INSTR_END)
+  const end = start >= 0 ? existing.indexOf(INSTR_END, start + INSTR_START.length) : -1
   if (start >= 0 && end > start) {
-    return existing.slice(0, start) + full + existing.slice(end + INSTR_END.length)
+    let tail = existing.slice(end + INSTR_END.length)
+    while (true) {
+      const nextStart = tail.indexOf(INSTR_START)
+      if (nextStart < 0) break
+      const nextEnd = tail.indexOf(INSTR_END, nextStart + INSTR_START.length)
+      if (nextEnd < 0) break
+      const beforeDup = tail.slice(0, nextStart).replace(/\n+$/, '')
+      const afterDup = tail.slice(nextEnd + INSTR_END.length).replace(/^\n+/, '')
+      tail = beforeDup && afterDup ? `${beforeDup}\n\n${afterDup}` : beforeDup + afterDup
+    }
+    return existing.slice(0, start) + full + tail
   }
   const sep = existing.trim() ? (existing.endsWith('\n') ? '\n' : '\n\n') : ''
   return existing + sep + full + '\n'

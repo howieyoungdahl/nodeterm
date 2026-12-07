@@ -196,6 +196,30 @@ describe('mergeInstructionsBlock', () => {
     const out = mergeInstructionsBlock('', block)
     expect(out.startsWith('<!-- nodeterm:get-linked-context:start -->')).toBe(true)
   })
+  it('strips duplicate marker pairs while keeping surrounding content', () => {
+    const duplicated = [
+      '# My rules',
+      '',
+      '<!-- nodeterm:get-linked-context:start -->',
+      'OLD compact',
+      '<!-- nodeterm:get-linked-context:end -->',
+      '',
+      '<!-- nodeterm:manage-canvas:start -->',
+      'CANVAS',
+      '<!-- nodeterm:manage-canvas:end -->',
+      '',
+      '<!-- nodeterm:get-linked-context:start -->',
+      'OLD verbose legacy',
+      '<!-- nodeterm:get-linked-context:end -->',
+      ''
+    ].join('\n')
+    const out = mergeInstructionsBlock(duplicated, 'FRESH body')
+    expect(out.match(/nodeterm:get-linked-context:start/g)).toHaveLength(1)
+    expect(out).toContain('FRESH body')
+    expect(out).not.toContain('OLD verbose legacy')
+    expect(out).toContain('<!-- nodeterm:manage-canvas:start -->')
+    expect(out).toContain('# My rules')
+  })
 })
 
 describe('buildLinkedContextInstructions', () => {
