@@ -513,10 +513,29 @@ describe('initServerCanvasControl', () => {
       buildCompactCanvasControlInstructions('/home/user/.nodeterm-server/canvas-control/nodeterm.sh')
     )
     expect(Buffer.byteLength(afterBoth, 'utf8')).toBeLessThanOrEqual(2500)
+    expect(afterBoth).toContain('managed launcher')
+    expect(afterBoth).toContain('canvas ls|term|claude|codex|agy|director|prod')
     expect(afterBoth).toContain('lanes tooling')
     expect(afterBoth).toContain('--flag=value')
     expect(afterBoth).toContain('help')
     expect(afterBoth).not.toContain('xxxx')
     expect(afterBoth).not.toContain('yyyy')
+  })
+
+  it('deduplicates repeated manage-canvas marker blocks on merge', () => {
+    const duplicated = [
+      '# Header',
+      '<!-- nodeterm:manage-canvas:start -->',
+      'FIRST',
+      '<!-- nodeterm:manage-canvas:end -->',
+      '<!-- nodeterm:manage-canvas:start -->',
+      'SECOND',
+      '<!-- nodeterm:manage-canvas:end -->'
+    ].join('\n')
+    const out = mergeCanvasControlBlock(duplicated, 'CLEAN')
+    expect(out.match(/nodeterm:manage-canvas:start/g)).toHaveLength(1)
+    expect(out).toContain('CLEAN')
+    expect(out).not.toContain('SECOND')
+    expect(out).toContain('# Header')
   })
 })

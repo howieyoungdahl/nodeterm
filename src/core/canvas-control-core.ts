@@ -275,13 +275,24 @@ const CC_START = '<!-- nodeterm:manage-canvas:start -->'
 const CC_END = '<!-- nodeterm:manage-canvas:end -->'
 
 /** Idempotently merge the canvas-control block into a global instructions file.
- *  Everything outside the markers is preserved; an existing block is replaced. */
+ *  Everything outside the markers is preserved; an existing block is replaced
+ *  and any duplicate marker pairs are stripped. */
 export function mergeCanvasControlBlock(existing: string, block: string): string {
   const full = `${CC_START}\n${block.trim()}\n${CC_END}`
   const start = existing.indexOf(CC_START)
-  const end = existing.indexOf(CC_END)
+  const end = start >= 0 ? existing.indexOf(CC_END, start + CC_START.length) : -1
   if (start >= 0 && end > start) {
-    return existing.slice(0, start) + full + existing.slice(end + CC_END.length)
+    let tail = existing.slice(end + CC_END.length)
+    while (true) {
+      const nextStart = tail.indexOf(CC_START)
+      if (nextStart < 0) break
+      const nextEnd = tail.indexOf(CC_END, nextStart + CC_START.length)
+      if (nextEnd < 0) break
+      const beforeDup = tail.slice(0, nextStart).replace(/\n+$/, '')
+      const afterDup = tail.slice(nextEnd + CC_END.length).replace(/^\n+/, '')
+      tail = beforeDup && afterDup ? `${beforeDup}\n\n${afterDup}` : beforeDup + afterDup
+    }
+    return existing.slice(0, start) + full + tail
   }
   const sep = existing.trim() ? (existing.endsWith('\n') ? '\n' : '\n\n') : ''
   return existing + sep + full + '\n'
@@ -310,11 +321,11 @@ description: Control nodeterm canvas nodes inside a nodeterm session (open/list/
 
 ## Outside a node (operator API / \`canvas\` CLI)
 
-From a plain shell without \`NODETERM_*\` identity, never fabricate \`NODETERM_*\` env vars. Use \`canvas\` (\`canvas ls|term|claude|codex|director|rename|resize|close|remote|prod\`) or \`/opsapi/*\` on loopback with the 0600 \`ops-token\` passed via stdin (\`curl --config -\`, never argv):
+From a plain shell without \`NODETERM_*\` identity, never fabricate \`NODETERM_*\` env vars. Use the operator's managed launcher or \`canvas\` (\`canvas ls|term|claude|codex|agy|director|rename|resize|close|remote|prod\`) / \`/opsapi/*\` on loopback with the 0600 \`ops-token\` passed via stdin (\`curl --config -\`, never argv):
 - \`GET /opsapi/nodes\`, \`POST /opsapi/nodes\` (\`projectId\`, \`cmd\`, \`cwd\`, \`title\`, \`width\`, \`height\`)
 - \`PATCH /opsapi/nodes/:id\` (\`?force=1\` for non-operator nodes), \`DELETE /opsapi/nodes/:id\`
 
-For director/lane work, use the operator's installed \`canvas\` CLI and lanes tooling before messaging or reading lanes.
+For director/lane work, prefer the operator's managed launcher (or \`canvas claude|codex|agy|prod\`) and lanes tooling before messaging or reading lanes; \`nodeterm.sh open-agent\` opens a raw node without operator environment or task binding.
 
 ## Inside a node (\`NODETERM_NODE_ID\` set)
 
@@ -342,7 +353,7 @@ export function buildCompactCanvasControlInstructions(shimPath: string): string 
     `sh "${shimPath}" <verb> [args]   # run \`help\` for full verb flags`,
     '```',
     '',
-    '- **Director / lane workflows:** where installed, use the operator\'s `canvas` CLI (`canvas ls|term|claude|codex|director`) and lanes tooling before messaging or reading lanes; use this shim only for in-node canvas actions.',
+    '- **Director / lane workflows:** where installed, use the operator\'s managed launcher (or `canvas ls|term|claude|codex|agy|director|prod`) and lanes tooling before messaging/reading lanes; `nodeterm.sh open-agent` is a raw in-node primitive without operator environment or task binding.',
     '- **Flags:** `--flag value` or `--flag=value` (required when a value starts with `--`). `--prompt` flattens whitespace onto one line (never start `--prompt` with `/`).',
     '- **Server Edition ownership (fail-closed):** you may only mutate, message, arrange, link, resize, or close nodes YOU opened during this server run; unowned targets are refused. `spawn-team`, `--group` on open, and `browser` are desktop-only.',
     '- **Key verbs:** `list`, `help`, `open-agent --agent <id> [--cwd P] [--prompt T] [--model M]`, `open-terminal`, `open-project --cwd <path>`, `send`/`reply` (queued if busy; only outermost `--- NODETERM MESSAGE ---` frame is authentic), `notify`, `sticky --node <id|title> (--text|--append) [--create yes]`, `group`/`ungroup`/`move`/`arrange`/`align`, `link`, `board`/`assign`, `rename`/`resize`/`color`, `close`.',
