@@ -73,6 +73,21 @@ describe('node-state-adapters pure parsers', () => {
       JSON.stringify({ type: 'system', subtype: 'turn_duration', timestamp: '2026-12-09T21:39:18.783Z' }),
       JSON.stringify({ type: 'system', subtype: 'away_summary', timestamp: '2026-12-09T21:52:28.889Z' }),
       JSON.stringify({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-12-09T22:10:00.000Z' }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-compact-summary',
+        timestamp: '2026-12-09T22:10:00.003Z',
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: { role: 'user', content: 'This session is being continued from a previous conversation...' }
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'u-transcript-only',
+        timestamp: '2026-12-09T22:10:00.004Z',
+        isVisibleInTranscriptOnly: true,
+        message: { role: 'user', content: 'Transcript-only context frame.' }
+      }),
       JSON.stringify({ type: 'last-prompt' }),
       JSON.stringify({ type: 'cost-state' }),
       JSON.stringify({ type: 'bridge-session' })

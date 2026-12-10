@@ -317,7 +317,7 @@ function feedClaudeLines(acc: TranscriptAcc, lines: string[]): void {
     }
     const ts = parseTimestampMs(obj.timestamp)
     if (type === 'user') {
-      if (obj.isMeta === true) continue
+      if (obj.isMeta === true || obj.isCompactSummary === true || obj.isVisibleInTranscriptOnly === true) continue
       const content = (obj.message as { content?: unknown } | undefined)?.content
       const blocks = Array.isArray(content) ? (content as ContentBlock[]) : []
       if (blocks.length > 0 && blocks.every((b) => b?.type === 'tool_result')) {
