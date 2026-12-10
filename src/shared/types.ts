@@ -3314,8 +3314,6 @@ export interface NodeTerminalApi {
   nodeStateMarkSeen?(nodeId: string, turnId?: string): void
   /** Explicitly pin a node's exact turn unread in canonical server attention state. */
   nodeStatePinUnread?(nodeId: string, turnId?: string): void
-  /** Set manual urgency in canonical server attention state. */
-  nodeStateSetUrgent?(nodeId: string, urgent: boolean): void
   /**
    * Prove whether the terminal backend behind each node id is still there. Answers every id it was
    * given; `'unknown'` for anything it could not check, including on a shell that wired no prober.

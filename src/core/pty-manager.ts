@@ -4576,26 +4576,10 @@ export class PtyManager {
   }
 
   async listAntigravityPanes(): Promise<AntigravityPane[]> {
-    if (!this.tmuxPath) return []
-    const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'
-    let stdout: string
-    try {
-      ;({ stdout } = await runAsync(this.tmuxPath, ['-L', TMUX_SOCKET, 'list-panes', '-a', '-F', format],
-        { timeout: PROBE_TIMEOUT_MS }))
-    } catch (err) {
-      const stderr = String((err as { stderr?: unknown })?.stderr ?? '')
-      if (/no server running|error connecting to/i.test(stderr)) return []
-      throw err
-    }
-    const panes = stdout.split('\n').flatMap(line => {
-      const [session, windowActive, paneActive, dead, command, pid] = line.trim().split('|')
-      return isSessionName(session) && windowActive === '1' && paneActive === '1' && dead === '0' && command === 'agy'
-        ? [{ nodeId: session.slice(3), pid: Number(pid) }]
-        : []
-    })
+    const panes = (await this.listLocalActivePanes()).filter((p) => !p.dead && p.command === 'agy')
     // The turn and model come from Antigravity's own local files; a pane they cannot be read
     // for still reports the foreground fact it always did.
-    return await Promise.all(panes.map(p => describeAntigravityPane(p.nodeId, p.pid).catch(() => ({ nodeId: p.nodeId }))))
+    return await Promise.all(panes.map(p => describeAntigravityPane(p.nodeId, p.panePid).catch(() => ({ nodeId: p.nodeId }))))
   }
 
   /**

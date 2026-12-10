@@ -694,7 +694,6 @@ export function buildAgentApi(
   | 'onNodeStatePatch'
   | 'nodeStateMarkSeen'
   | 'nodeStatePinUnread'
-  | 'nodeStateSetUrgent'
   | 'nodePaneEvidence'
   | 'canvasLayout'
   | 'onSubagentActivity'
@@ -716,9 +715,6 @@ export function buildAgentApi(
     },
     nodeStatePinUnread: (nodeId, turnId) => {
       void client.request(IPC.nodeStatePinUnread, { nodeId, turnId })
-    },
-    nodeStateSetUrgent: (nodeId, urgent) => {
-      void client.request(IPC.nodeStateSetUrgent, { nodeId, urgent })
     },
     // REAL over the bridge, not a stub: this is the only input to the `failed` badge, and a stub
     // would answer nothing forever — leaving every browser-side status stuck on a stale `working`

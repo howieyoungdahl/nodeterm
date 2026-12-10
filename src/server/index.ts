@@ -101,7 +101,7 @@ import {
   type MirrorServer,
   setNodeSessionName,
   sessionNameSweepEntries,
-  startAntigravityMirrorSweep,
+  recordAntigravityPanes,
   nodeSessionName,
   mirrorEntry,
   EXPIRE_MS,
@@ -506,6 +506,7 @@ export async function startServer(
     sendText: (nodeId, text) => ptyManager.sendText(nodeId, text),
     onRemoved: (nodeIds) => {
       for (const nodeId of nodeIds) clearNode(nodeId)
+      canonicalNodeState?.removeNodes(nodeIds)
       canvasControl?.forgetNodes(nodeIds)
     },
     // Same reasoning as the headless factory's publishProject (see server/canvas-control.ts): a
@@ -580,6 +581,8 @@ export async function startServer(
     dataDir: config.dataDir,
     listPanes: () => ptyManager.listLocalActivePanes(),
     observePane: (pane) => paneObserver.observePane(pane),
+    beginPass: () => paneObserver.beginPass(),
+    endPass: () => paneObserver.endPass(),
     knownNodeIds: () => {
       const sshIds = new Set(workspaceStore.sshProjectIds())
       return workspaceStore
@@ -589,8 +592,33 @@ export async function startServer(
     },
     onPatch: (patch) => {
       platform.broadcast(IPC.nodeStatePatch, patch)
+    },
+    // Reuse each canonical sweep to keep the legacy phone mirror's Antigravity metadata fresh
+    // without running a second tmux + /proc + SQLite polling loop.
+    onSweep: (states) => {
+      const active = states
+        .filter((s) => s.process.status === 'running' && s.process.provider === 'antigravity')
+        .map((s) => ({
+          nodeId: s.nodeId,
+          ...(s.session?.provider === 'antigravity'
+            ? {
+                conversationId: s.session.sessionId,
+                ...(s.session.model ? { model: s.session.model } : {}),
+                ...(s.session.modelLabel ? { modelLabel: s.session.modelLabel } : {}),
+                ...(s.session.usedTokens !== undefined && s.session.windowTokens !== undefined
+                  ? { usedTokens: s.session.usedTokens, windowTokens: s.session.windowTokens }
+                  : {})
+              }
+            : {})
+        }))
+      recordAntigravityPanes(active)
     }
   })
+  const rawSendText = ptyManager.sendText.bind(ptyManager)
+  ptyManager.sendText = async (persistKey, text, opts) => {
+    if (opts?.enter !== false) canonicalNodeState.recordProgrammaticSend(persistKey)
+    return rawSendText(persistKey, text, opts)
+  }
   const { contextTail, geminiContextTail } = wireAgentStatus(platform, {
     onRegistration: (agentId, nodeId, verified) =>
       canvasControl?.onHookRegistration(agentId, nodeId, verified),
@@ -629,18 +657,11 @@ export async function startServer(
     canonicalNodeState.pinUnread(nodeId, turnId)
     markNodeUnread(nodeId)
   })
-  platform.handle(IPC.nodeStateSetUrgent, (payload: { nodeId?: string; urgent?: boolean }) => {
-    if (!payload?.nodeId || typeof payload.urgent !== 'boolean') return
-    canonicalNodeState.setUrgent(payload.nodeId, payload.urgent)
-  })
   const resolveSessionName = (sessionId: string, accountId?: string, agentId?: string) =>
     readAgentSessionName(sessionId, accountId, agentId, {
       geminiPathFor: (id) => geminiContextTail.pathFor(id)
     })
   platform.handle(IPC.ptyReadSessionName, resolveSessionName)
-  // Foreground Antigravity posts no hooks, so without this the mirror (the phone's only source)
-  // keeps naming the hook session that ran in the pane before `agy` (W-1650).
-  startAntigravityMirrorSweep(() => ptyManager.listAntigravityPanes())
   // Keep every agent node's session name fresh in the mirror — including nodes no canvas has
   // mounted (the phone lists them all; see core/session-name-sweep.ts).
   startSessionNameSweep({

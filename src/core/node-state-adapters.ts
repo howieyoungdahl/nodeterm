@@ -1,15 +1,11 @@
 // Unified OS + disk provider adapters for Canonical NodeState (v2).
 //
-// Each first-class CLI (Claude, Codex, Antigravity) is discovered from the tmux pane's Linux
-// process tree by walking breadth-first and stopping at the OUTERMOST matching agent process —
-// so wrapper shells (`bash -ic ...`) are traversed cleanly while nested helpers (`claude -p`,
-// `codex exec`, child `agy`) cannot spoof the pane's owner.
-//
-// Pure transcript parsers (`parseClaudeTranscript`, `parseCodexRollout`) read ordered logs using
-// allowlisted event types so trailing metadata appended on `--resume` or idle recaps can never
-// alter `turn.id`, `turn.state`, or `turn.endedAt`.
+// Discovers the OUTERMOST interactive agent CLI beneath each tmux pane PID (traversing wrapper
+// shells like `bash -ic` while ignoring nested helpers such as `claude -p` or `codex exec`).
+// Transcript parsers run incrementally over appended JSONL bytes with allowlisted event types so
+// trailing resume/recap metadata cannot alter `turn.id`, `turn.state`, or `turn.endedAt`.
 
-import { open, readdir, readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import {
@@ -25,15 +21,16 @@ import {
 import type { ObservedClaudeAccount } from '../shared/types'
 import {
   conversationForPane,
-  pidHasChild,
-  readConversationDetailed
+  pruneAntigravityCache,
+  readConversationDetailed,
+  readDirectChildren
 } from './antigravity-session'
 import { claudeAccountsSnapshot, claudeConfigDirFor } from './claude-config-dir'
 import { codexContextParse } from './codex-session'
 import { parseLatestUsage } from './context-tail'
 import { staticWindowFor } from './model-window'
 
-const INITIAL_TAIL_BYTES = 2 * 1024 * 1024
+const INITIAL_TAIL_BYTES = 256 * 1024
 const MAX_TAIL_BYTES = 8 * 1024 * 1024
 const PREVIEW_MAX = 240
 const REASON_MAX = 200
@@ -41,7 +38,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LINUX_CLK_TCK = 100
 const RATE_LIMIT_RE = /rate[- ]limit|usage[- ]limit|quota reached|resource_exhausted|\b429\b|hit your limit/i
 const INTERRUPT_TEXT_RE = /^\[Request interrupted by user/i
-
+const CLAUDE_END_STOP_REASONS = new Set(['end_turn', 'stop_sequence', 'refusal'])
+const CLAUDE_SYSTEM_SUBTYPES = new Set(['turn_duration', 'stop_hook_summary'])
 const KNOWN_CLI_BASENAMES: Readonly<Record<string, CanonicalProvider>> = {
   claude: 'claude',
   codex: 'codex',
@@ -88,7 +86,6 @@ function parseTimestampMs(raw: unknown): number | undefined {
   return Number.isFinite(ms) ? ms : undefined
 }
 
-/** Claude encodes a project directory path as its `~/.claude/projects/<slug>` folder name. */
 export function encodeClaudeProjectSlug(cwd: string): string {
   return resolve(cwd).replace(/[^a-zA-Z0-9-]/g, '-')
 }
@@ -97,20 +94,16 @@ export function encodeClaudeProjectSlug(cwd: string): string {
 export function parseProcStatStartTicks(statContent: string): string | null {
   const close = statContent.lastIndexOf(')')
   if (close < 0) return null
-  const fields = statContent.slice(close + 1).trim().split(/\s+/)
-  // Field 3 (`state`) is index 0 after `)`; field 22 (`starttime`) is index 19.
-  const ticks = fields[19]
+  const ticks = statContent.slice(close + 1).trim().split(/\s+/)[19]
   return ticks && /^\d+$/.test(ticks) ? ticks : null
 }
 
 /** Classify a process's `comm` + `argv` into a canonical agent CLI provider, excluding daemons. */
 export function classifyAgentCommand(comm: string, argv: readonly string[]): CanonicalProvider | null {
-  const candidates = [comm.trim(), argv[0] ? basename(argv[0]) : '']
-  // Skip script wrappers (`bash -ic ... claude`) so traversal descends into the actual CLI process.
-  for (const name of candidates) {
+  for (const name of [comm.trim(), argv[0] ? basename(argv[0]) : '']) {
     const provider = KNOWN_CLI_BASENAMES[name]
     if (!provider) continue
-    if (provider === 'codex' && argv.slice(1).some((arg) => arg === 'app-server')) return null
+    if (provider === 'codex' && argv.slice(1).includes('app-server')) return null
     return provider
   }
   return null
@@ -135,8 +128,7 @@ let cachedBootTimeSec: number | null | undefined
 async function readBootTimeSec(): Promise<number | null> {
   if (cachedBootTimeSec !== undefined) return cachedBootTimeSec
   try {
-    const text = await readFile('/proc/stat', 'utf8')
-    const match = /^btime\s+(\d+)$/m.exec(text)
+    const match = /^btime\s+(\d+)$/m.exec(await readFile('/proc/stat', 'utf8'))
     cachedBootTimeSec = match ? Number(match[1]) : null
   } catch {
     cachedBootTimeSec = null
@@ -144,29 +136,11 @@ async function readBootTimeSec(): Promise<number | null> {
   return cachedBootTimeSec
 }
 
-async function readDirectChildren(pid: number): Promise<number[]> {
-  const out: number[] = []
-  try {
-    const tasks = await readdir(`/proc/${pid}/task`)
-    for (const task of tasks) {
-      const raw = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '')
-      for (const token of raw.split(/\s+/)) {
-        if (/^\d+$/.test(token)) out.push(Number(token))
-      }
-    }
-  } catch { /* exited or unreadable */ }
-  return out
-}
-
 async function readEnvVar(pid: number, key: string): Promise<string | undefined> {
   try {
-    const raw = await readFile(`/proc/${pid}/environ`, 'utf8')
     const prefix = `${key}=`
-    for (const entry of raw.split('\0')) {
-      if (entry.startsWith(prefix)) {
-        const value = entry.slice(prefix.length).trim()
-        return value || undefined
-      }
+    for (const entry of (await readFile(`/proc/${pid}/environ`, 'utf8')).split('\0')) {
+      if (entry.startsWith(prefix)) return entry.slice(prefix.length).trim() || undefined
     }
   } catch { /* exited or unreadable */ }
   return undefined
@@ -176,7 +150,7 @@ async function readEnvVar(pid: number, key: string): Promise<string | undefined>
 export async function findOutermostAgent(panePid: number, limit = 64): Promise<OutermostAgentProcess | null> {
   if (!Number.isSafeInteger(panePid) || panePid <= 1) return null
   const visited = new Set<number>()
-  const queue: number[] = [panePid]
+  const queue = [panePid]
   while (queue.length > 0 && visited.size < limit) {
     const pid = queue.shift()!
     if (visited.has(pid)) continue
@@ -186,26 +160,24 @@ export async function findOutermostAgent(panePid: number, limit = 64): Promise<O
       readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => ''),
       readFile(`/proc/${pid}/stat`, 'utf8').catch(() => '')
     ])
-    const argv = cmdlineRaw ? cmdlineRaw.split('\0').filter((s) => s.length > 0) : []
+    const argv = cmdlineRaw ? cmdlineRaw.split('\0').filter(Boolean) : []
     const provider = classifyAgentCommand(commRaw, argv)
     if (provider) {
       const startTicks = parseProcStatStartTicks(statRaw)
       if (!startTicks) return null
       const btime = await readBootTimeSec()
-      const startedAt =
-        btime !== null ? Math.round((btime + Number(startTicks) / LINUX_CLK_TCK) * 1000) : undefined
-      let configDir: string | undefined
-      if (provider === 'claude') {
-        configDir = resolve((await readEnvVar(pid, 'CLAUDE_CONFIG_DIR')) ?? join(homedir(), '.claude'))
-      } else if (provider === 'codex') {
-        const envHome = await readEnvVar(pid, 'CODEX_HOME')
-        if (envHome) configDir = resolve(envHome)
-      }
+      const startedAt = btime !== null ? Math.round((btime + Number(startTicks) / LINUX_CLK_TCK) * 1000) : undefined
+      const envDir =
+        provider === 'claude'
+          ? (await readEnvVar(pid, 'CLAUDE_CONFIG_DIR')) ?? join(homedir(), '.claude')
+          : provider === 'codex'
+            ? await readEnvVar(pid, 'CODEX_HOME')
+            : undefined
       const resumeSessionId = extractResumeSessionId(argv)
       return {
         provider,
         incarnation: { pid, startTicks },
-        ...(configDir ? { configDir } : {}),
+        ...(envDir ? { configDir: resolve(envDir) } : {}),
         ...(startedAt !== undefined ? { startedAt } : {}),
         ...(resumeSessionId ? { resumeSessionId } : {})
       }
@@ -219,8 +191,7 @@ export async function findOutermostAgent(panePid: number, limit = 64): Promise<O
 
 function claudeAccountFromConfigDir(configDir: string, defaultHome = homedir()): ObservedClaudeAccount {
   const normalized = resolve(configDir)
-  const systemDir = resolve(join(defaultHome, '.claude'))
-  if (normalized === systemDir) {
+  if (normalized === resolve(join(defaultHome, '.claude'))) {
     return { configDir: normalized, accountId: null, known: true }
   }
   for (const account of claudeAccountsSnapshot()) {
@@ -243,16 +214,13 @@ interface ContentBlock {
   input?: Record<string, unknown>
 }
 
-function extractTextFromContent(content: unknown): string {
+function extractText(content: unknown): string {
   if (typeof content === 'string') return content
   if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (const item of content as ContentBlock[]) {
-    if (item && item.type === 'text' && typeof item.text === 'string' && item.text.trim()) {
-      parts.push(item.text)
-    }
-  }
-  return parts.join('\n')
+  return (content as ContentBlock[])
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim())
+    .map((b) => b.text!)
+    .join('\n')
 }
 
 function extractQuestionPrompt(input: Record<string, unknown> | undefined): string | undefined {
@@ -262,433 +230,372 @@ function extractQuestionPrompt(input: Record<string, unknown> | undefined): stri
     if (typeof first?.question === 'string') return clipText(first.question, REASON_MAX)
     if (typeof first?.header === 'string') return clipText(first.header, REASON_MAX)
   }
-  if (typeof input.question === 'string') return clipText(input.question, REASON_MAX)
-  return undefined
+  return typeof input.question === 'string' ? clipText(input.question, REASON_MAX) : undefined
 }
 
-const CLAUDE_ALLOWED_SYSTEM_SUBTYPES = new Set([
-  'turn_duration',
-  'stop_hook_summary',
-  'compact_boundary',
-  'microcompact_boundary'
-])
+interface TranscriptAcc {
+  sessionId: string
+  lineIndex: number
+  model?: string
+  usedTokens?: number
+  windowTokens?: number
+  title?: string
+  turnId?: string
+  turnState: CanonicalTurnState['state']
+  endReason?: CanonicalTurnEndReason
+  reason?: string
+  startedAt?: number
+  updatedAt?: number
+  endedAt?: number
+  initiatedBy: CanonicalTurnInitiator
+  lastReplyPreview?: string
+  pendingQuestionId?: string
+  hasOpenToolUse: boolean
+  awaitingUserInput: boolean
+  hasTurnAnchor: boolean
+}
 
-/**
- * Pure allowlist parser over a Claude Code transcript JSONL chunk.
- * Ignores all non-turn metadata entries (e.g. `away_summary`, `last-prompt`, `bridge-session`,
- * `cost-state`, `data-flow-records`) and sidechain subagent entries so resumes and idle recaps
- * can never alter `turn.id`, `turn.state`, or `turn.endedAt`.
- */
-export function parseClaudeTranscript(text: string, sessionId: string): ParsedTranscriptResult {
-  const lines = text.split('\n')
-  const usage = parseLatestUsage(lines)
-  const model = usage?.model ?? undefined
-  const usedTokens = usage?.used
-  const windowTokens = model ? staticWindowFor(model) : undefined
+const createAcc = (sessionId: string): TranscriptAcc => ({
+  sessionId,
+  lineIndex: 0,
+  turnState: 'none',
+  initiatedBy: 'unknown',
+  hasOpenToolUse: false,
+  awaitingUserInput: false,
+  hasTurnAnchor: false
+})
 
-  let title: string | undefined
-  let turnId: string | undefined
-  let turnState: CanonicalTurnState['state'] = 'none'
-  let endReason: CanonicalTurnEndReason | undefined
-  let reason: string | undefined
-  let startedAt: number | undefined
-  let updatedAt: number | undefined
-  let endedAt: number | undefined
-  let initiatedBy: CanonicalTurnInitiator = 'unknown'
-  let lastReplyPreview: string | undefined
-  let pendingQuestion: { toolUseId: string; prompt?: string; at?: number } | undefined
-  let hasOpenToolUse = false
-  let hasTurnAnchor = false
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i].trim()
-    if (!raw || raw[0] !== '{') continue
-    if (
-      !raw.includes('"type":"user"') &&
-      !raw.includes('"type": "user"') &&
-      !raw.includes('"type":"assistant"') &&
-      !raw.includes('"type": "assistant"') &&
-      !raw.includes('"type":"system"') &&
-      !raw.includes('"type": "system"') &&
-      !raw.includes('"type":"custom-title"') &&
-      !raw.includes('"type": "custom-title"') &&
-      !raw.includes('"type":"ai-title"') &&
-      !raw.includes('"type": "ai-title"')
-    ) {
-      continue
-    }
-    let obj: Record<string, unknown>
-    try {
-      obj = JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      continue
-    }
-    if (obj.isSidechain === true) continue
-    const type = obj.type
-
-    if (type === 'custom-title' || type === 'ai-title') {
-      const candidate =
-        typeof obj.customTitle === 'string'
-          ? obj.customTitle
-          : typeof obj.aiTitle === 'string'
-            ? obj.aiTitle
-            : typeof obj.title === 'string'
-              ? obj.title
-              : undefined
-      if (candidate && candidate.trim()) title = candidate.trim()
-      continue
-    }
-
-    const ts = parseTimestampMs(obj.timestamp)
-
-    if (type === 'user') {
-      if (obj.isMeta === true) continue
-      const message = obj.message as { content?: unknown } | undefined
-      const content = message?.content
-      const blocks = Array.isArray(content) ? (content as ContentBlock[]) : []
-      const hasToolResult = blocks.length > 0 && blocks.every((b) => b?.type === 'tool_result')
-      if (hasToolResult) {
-        if (pendingQuestion && blocks.some((b) => b.tool_use_id === pendingQuestion!.toolUseId)) {
-          pendingQuestion = undefined
-          if (turnState === 'needs_input') turnState = 'working'
-        }
-        hasOpenToolUse = false
-        if (ts !== undefined && turnState !== 'ended') updatedAt = ts
-        continue
-      }
-
-      const plain = extractTextFromContent(content).trim()
-      if (INTERRUPT_TEXT_RE.test(plain)) {
-        if (turnId) {
-          turnState = 'ended'
-          endReason = 'interrupted'
-          pendingQuestion = undefined
-          hasOpenToolUse = false
-          endedAt = ts ?? updatedAt ?? startedAt
-          updatedAt = endedAt
-        }
-        continue
-      }
-
-      if (!plain && blocks.length === 0) continue
-      // Skip local slash-command stdout wrappers that do not open an assistant turn.
-      if (plain.startsWith('<local-command-stdout>') || plain.startsWith('<command-name>/exit</command-name>')) {
-        continue
-      }
-
-      const isTaskNotification = plain.startsWith('<task-notification>')
-      const anchor =
-        (typeof obj.uuid === 'string' && obj.uuid) ||
-        (typeof obj.timestamp === 'string' && obj.timestamp) ||
-        `line-${i}`
-      turnId = `${sessionId}:${anchor}`
-      hasTurnAnchor = true
-      turnState = 'working'
-      endReason = undefined
-      reason = undefined
-      pendingQuestion = undefined
-      hasOpenToolUse = false
-      startedAt = ts
-      updatedAt = ts
-      endedAt = undefined
-      lastReplyPreview = undefined
-      initiatedBy = isTaskNotification ? 'agent' : 'unknown'
-      continue
-    }
-
-    if (type === 'assistant') {
-      const message = obj.message as { content?: unknown; stop_reason?: unknown } | undefined
-      const blocks = Array.isArray(message?.content) ? (message!.content as ContentBlock[]) : []
-      const stopReason = typeof message?.stop_reason === 'string' ? message.stop_reason : undefined
-      const plain = extractTextFromContent(message?.content)
-      const isApiError = obj.isApiErrorMessage === true
-
-      if (!turnId) {
-        const anchor =
-          (typeof obj.uuid === 'string' && obj.uuid) ||
-          (typeof obj.timestamp === 'string' && obj.timestamp) ||
-          `asst-${i}`
-        turnId = `${sessionId}:${anchor}`
-        startedAt = ts
-      }
-
-      if (ts !== undefined) updatedAt = ts
-      const preview = clipText(plain)
-      if (preview) lastReplyPreview = preview
-
-      const askBlock = blocks.find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion')
-      const anyToolUse = blocks.some((b) => b?.type === 'tool_use')
-
-      if (isApiError) {
-        turnState = 'ended'
-        endReason = RATE_LIMIT_RE.test(plain) ? 'limit' : 'error'
-        reason = clipText(plain, REASON_MAX)
-        pendingQuestion = undefined
-        hasOpenToolUse = false
-        endedAt = ts ?? updatedAt
-      } else if (askBlock && typeof askBlock.id === 'string') {
-        turnState = 'needs_input'
-        pendingQuestion = {
-          toolUseId: askBlock.id,
-          prompt: extractQuestionPrompt(askBlock.input),
-          at: ts
-        }
-        reason = pendingQuestion.prompt
-        hasOpenToolUse = true
-        endedAt = undefined
-      } else if (stopReason === 'tool_use' || anyToolUse) {
-        if (!pendingQuestion) turnState = 'working'
-        hasOpenToolUse = true
-        endedAt = undefined
-      } else if (stopReason === 'end_turn') {
-        turnState = 'ended'
-        endReason = 'normal'
-        pendingQuestion = undefined
-        hasOpenToolUse = false
-        endedAt = ts ?? updatedAt
-      }
-      continue
-    }
-
-    if (type === 'system') {
-      const subtype = typeof obj.subtype === 'string' ? obj.subtype : ''
-      if (!CLAUDE_ALLOWED_SYSTEM_SUBTYPES.has(subtype)) continue
-      if (subtype === 'compact_boundary' || subtype === 'microcompact_boundary') {
-        // Compaction never mints a new reply turn and never disturbs an already-ended turn's timestamp.
-        continue
-      }
-      if (subtype === 'turn_duration' || subtype === 'stop_hook_summary') {
-        if (turnId && turnState === 'working' && !pendingQuestion && !hasOpenToolUse) {
-          turnState = 'ended'
-          endReason = endReason ?? 'normal'
-          endedAt = endedAt ?? ts ?? updatedAt
-          updatedAt = endedAt
-        } else if (turnId && turnState === 'ended' && endedAt === undefined && ts !== undefined) {
-          endedAt = ts
-          updatedAt = ts
-        }
-      }
-    }
-  }
-
+function finalizeAcc(acc: TranscriptAcc): ParsedTranscriptResult {
   const turn: CanonicalTurnState =
-    turnState === 'none'
+    acc.turnState === 'none'
       ? { ...EMPTY_TURN }
       : {
-          ...(turnId ? { id: turnId } : {}),
-          state: turnState,
-          ...(turnState === 'needs_input'
-            ? { inputKind: 'question' as const, inputSource: 'main' as const }
-            : {}),
-          ...(reason ? { reason } : {}),
-          ...(endReason ? { endReason } : {}),
-          ...(startedAt !== undefined ? { startedAt } : {}),
-          ...(updatedAt !== undefined ? { updatedAt } : {}),
-          ...(endedAt !== undefined ? { endedAt } : {}),
-          initiatedBy,
-          ...(lastReplyPreview ? { lastReplyPreview } : {})
+          ...(acc.turnId ? { id: acc.turnId } : {}),
+          state: acc.turnState,
+          ...(acc.turnState === 'needs_input' ? { inputKind: 'question' as const, inputSource: 'main' as const } : {}),
+          ...(acc.reason ? { reason: acc.reason } : {}),
+          ...(acc.endReason ? { endReason: acc.endReason } : {}),
+          ...(acc.startedAt !== undefined ? { startedAt: acc.startedAt } : {}),
+          ...(acc.updatedAt !== undefined ? { updatedAt: acc.updatedAt } : {}),
+          ...(acc.endedAt !== undefined ? { endedAt: acc.endedAt } : {}),
+          initiatedBy: acc.initiatedBy,
+          ...(acc.lastReplyPreview ? { lastReplyPreview: acc.lastReplyPreview } : {})
         }
-
   return {
     turn,
-    ...(model ? { model } : {}),
-    ...(usedTokens !== undefined ? { usedTokens } : {}),
-    ...(windowTokens !== undefined ? { windowTokens } : {}),
-    ...(title ? { title } : {}),
-    hasTurnAnchor
+    ...(acc.model ? { model: acc.model } : {}),
+    ...(acc.usedTokens !== undefined ? { usedTokens: acc.usedTokens } : {}),
+    ...(acc.windowTokens !== undefined ? { windowTokens: acc.windowTokens } : {}),
+    ...(acc.title ? { title: acc.title } : {}),
+    hasTurnAnchor: acc.hasTurnAnchor
   }
 }
 
-/**
- * Pure parser over a Codex rollout JSONL chunk.
- * Preserves an unanswered `request_user_input` question across Codex's trailing `task_complete`
- * until the next user prompt, other tool activity, or interrupt.
- */
-export function parseCodexRollout(text: string, sessionId: string): ParsedTranscriptResult {
-  const lines = text.split('\n')
-  const ctx = codexContextParse(lines)
-  const model = ctx?.model ?? undefined
-  const usedTokens = ctx?.used ?? undefined
-  const windowTokens = ctx?.window ?? undefined
+const CLAUDE_TYPE_HINT_RE = /"type"\s*:\s*"(?:user|assistant|system|custom-title|ai-title)"/
 
-  let turnId: string | undefined
-  let turnState: CanonicalTurnState['state'] = 'none'
-  let endReason: CanonicalTurnEndReason | undefined
-  let reason: string | undefined
-  let awaitingUserInput = false
-  let startedAt: number | undefined
-  let updatedAt: number | undefined
-  let endedAt: number | undefined
-  let lastReplyPreview: string | undefined
-  let hasTurnAnchor = false
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i].trim()
-    if (!raw || raw[0] !== '{') continue
-    if (
-      !raw.includes('"event_msg"') &&
-      !raw.includes('"response_item"')
-    ) {
-      continue
+function feedClaudeLines(acc: TranscriptAcc, lines: string[]): void {
+  const usage = parseLatestUsage(lines)
+  if (usage) {
+    if (usage.model) {
+      acc.model = usage.model
+      acc.windowTokens = staticWindowFor(usage.model)
     }
-    let obj: { type?: string; timestamp?: unknown; payload?: Record<string, unknown> }
-    try {
-      obj = JSON.parse(raw) as typeof obj
-    } catch {
+    acc.usedTokens = usage.used
+  }
+  for (const line of lines) {
+    const i = acc.lineIndex++
+    const raw = line.trim()
+    if (!raw || raw[0] !== '{' || !CLAUDE_TYPE_HINT_RE.test(raw)) continue
+    let obj: Record<string, unknown>
+    try { obj = JSON.parse(raw) as Record<string, unknown> } catch { continue }
+    if (obj.isSidechain === true) continue
+    const type = obj.type
+    if (type === 'custom-title' || type === 'ai-title') {
+      const candidate = obj.customTitle ?? obj.aiTitle ?? obj.title
+      if (typeof candidate === 'string' && candidate.trim()) acc.title = candidate.trim()
       continue
     }
     const ts = parseTimestampMs(obj.timestamp)
+    if (type === 'user') {
+      if (obj.isMeta === true) continue
+      const content = (obj.message as { content?: unknown } | undefined)?.content
+      const blocks = Array.isArray(content) ? (content as ContentBlock[]) : []
+      if (blocks.length > 0 && blocks.every((b) => b?.type === 'tool_result')) {
+        if (acc.pendingQuestionId && blocks.some((b) => b.tool_use_id === acc.pendingQuestionId)) {
+          acc.pendingQuestionId = undefined
+          if (acc.turnState === 'needs_input') acc.turnState = 'working'
+        }
+        acc.hasOpenToolUse = false
+        if (ts !== undefined && acc.turnState !== 'ended') acc.updatedAt = ts
+        continue
+      }
+      const plain = extractText(content).trim()
+      if (INTERRUPT_TEXT_RE.test(plain)) {
+        if (acc.turnId) {
+          acc.turnState = 'ended'
+          acc.endReason = 'interrupted'
+          acc.pendingQuestionId = undefined
+          acc.hasOpenToolUse = false
+          acc.endedAt = ts ?? acc.updatedAt ?? acc.startedAt
+          acc.updatedAt = acc.endedAt
+        }
+        continue
+      }
+      if ((!plain && blocks.length === 0) || plain.startsWith('<local-command-stdout>') || plain.startsWith('<command-name>/exit</command-name>')) {
+        continue
+      }
+      const anchor = (typeof obj.uuid === 'string' && obj.uuid) || (typeof obj.timestamp === 'string' && obj.timestamp) || `line-${i}`
+      acc.turnId = `${acc.sessionId}:${anchor}`
+      acc.hasTurnAnchor = true
+      acc.turnState = 'working'
+      acc.endReason = undefined
+      acc.reason = undefined
+      acc.pendingQuestionId = undefined
+      acc.hasOpenToolUse = false
+      acc.startedAt = ts
+      acc.updatedAt = ts
+      acc.endedAt = undefined
+      acc.lastReplyPreview = undefined
+      acc.initiatedBy = plain.startsWith('<task-notification>') ? 'agent' : 'unknown'
+    } else if (type === 'assistant') {
+      const msg = obj.message as { content?: unknown; stop_reason?: unknown } | undefined
+      const blocks = Array.isArray(msg?.content) ? (msg.content as ContentBlock[]) : []
+      const stopReason = typeof msg?.stop_reason === 'string' ? msg.stop_reason : undefined
+      const plain = extractText(msg?.content)
+      if (!acc.turnId) {
+        const anchor = (typeof obj.uuid === 'string' && obj.uuid) || (typeof obj.timestamp === 'string' && obj.timestamp) || `asst-${i}`
+        acc.turnId = `${acc.sessionId}:${anchor}`
+        acc.startedAt = ts
+      }
+      if (ts !== undefined) acc.updatedAt = ts
+      const preview = clipText(plain)
+      if (preview) acc.lastReplyPreview = preview
+      const askBlock = blocks.find((b) => b?.type === 'tool_use' && b.name === 'AskUserQuestion')
+      if (obj.isApiErrorMessage === true) {
+        acc.turnState = 'ended'
+        acc.endReason = RATE_LIMIT_RE.test(plain) ? 'limit' : 'error'
+        acc.reason = clipText(plain, REASON_MAX)
+        acc.pendingQuestionId = undefined
+        acc.hasOpenToolUse = false
+        acc.endedAt = ts ?? acc.updatedAt
+      } else if (askBlock && typeof askBlock.id === 'string') {
+        acc.turnState = 'needs_input'
+        acc.pendingQuestionId = askBlock.id
+        acc.reason = extractQuestionPrompt(askBlock.input)
+        acc.hasOpenToolUse = true
+        acc.endedAt = undefined
+      } else if (stopReason === 'tool_use' || blocks.some((b) => b?.type === 'tool_use')) {
+        if (!acc.pendingQuestionId) acc.turnState = 'working'
+        acc.hasOpenToolUse = true
+        acc.endedAt = undefined
+      } else if (stopReason && CLAUDE_END_STOP_REASONS.has(stopReason)) {
+        acc.turnState = 'ended'
+        acc.endReason = 'normal'
+        acc.pendingQuestionId = undefined
+        acc.hasOpenToolUse = false
+        acc.endedAt = ts ?? acc.updatedAt
+      }
+    } else if (type === 'system') {
+      const subtype = typeof obj.subtype === 'string' ? obj.subtype : ''
+      if (!CLAUDE_SYSTEM_SUBTYPES.has(subtype)) continue
+      if (acc.turnId && acc.turnState === 'working' && !acc.pendingQuestionId && !acc.hasOpenToolUse) {
+        acc.turnState = 'ended'
+        acc.endReason ??= 'normal'
+        acc.endedAt ??= ts ?? acc.updatedAt
+        acc.updatedAt = acc.endedAt
+      } else if (acc.turnId && acc.turnState === 'ended' && acc.endedAt === undefined && ts !== undefined) {
+        acc.endedAt = ts
+        acc.updatedAt = ts
+      }
+    }
+  }
+}
+
+function feedCodexLines(acc: TranscriptAcc, lines: string[]): void {
+  const ctx = codexContextParse(lines)
+  if (ctx) {
+    if (ctx.model) acc.model = ctx.model
+    if (ctx.used !== undefined && ctx.used !== null) acc.usedTokens = ctx.used
+    if (ctx.window !== undefined && ctx.window !== null) acc.windowTokens = ctx.window
+  }
+  for (const line of lines) {
+    const i = acc.lineIndex++
+    const raw = line.trim()
+    if (!raw || raw[0] !== '{' || (!raw.includes('"event_msg"') && !raw.includes('"response_item"'))) continue
+    let obj: { type?: string; timestamp?: unknown; payload?: Record<string, unknown> }
+    try { obj = JSON.parse(raw) as typeof obj } catch { continue }
     const p = obj.payload
     if (!p || typeof p !== 'object') continue
-
+    const ts = parseTimestampMs(obj.timestamp)
+    const pt = typeof p.type === 'string' ? p.type : ''
     if (obj.type === 'event_msg') {
-      const pt = typeof p.type === 'string' ? p.type : ''
       if (pt === 'user_message' || pt === 'task_started') {
-        const candidateTurn =
-          (typeof p.turn_id === 'string' && p.turn_id) ||
-          (typeof obj.timestamp === 'string' && obj.timestamp) ||
-          `codex-${i}`
-        const isSameStartedTurn =
+        const sameStarted =
           pt === 'user_message' &&
-          turnState === 'working' &&
-          startedAt !== undefined &&
+          acc.turnState === 'working' &&
+          acc.startedAt !== undefined &&
           ts !== undefined &&
-          Math.abs(ts - startedAt) < 2_000 &&
-          !lastReplyPreview
-        if (!isSameStartedTurn) {
-          turnId = `${sessionId}:${candidateTurn}`
-          startedAt = ts
+          Math.abs(ts - acc.startedAt) < 2_000 &&
+          !acc.lastReplyPreview
+        if (!sameStarted) {
+          const anchor = (typeof p.turn_id === 'string' && p.turn_id) || (typeof obj.timestamp === 'string' && obj.timestamp) || `codex-${i}`
+          acc.turnId = `${acc.sessionId}:${anchor}`
+          acc.startedAt = ts
         }
-        hasTurnAnchor = true
-        turnState = 'working'
-        endReason = undefined
-        reason = undefined
-        awaitingUserInput = false
-        endedAt = undefined
-        lastReplyPreview = undefined
-        if (ts !== undefined) updatedAt = ts
+        acc.hasTurnAnchor = true
+        acc.turnState = 'working'
+        acc.endReason = undefined
+        acc.reason = undefined
+        acc.awaitingUserInput = false
+        acc.endedAt = undefined
+        acc.lastReplyPreview = undefined
+        if (ts !== undefined) acc.updatedAt = ts
       } else if (pt === 'request_user_input') {
-        awaitingUserInput = true
-        turnState = 'needs_input'
-        reason = extractQuestionPrompt(p) ?? (typeof p.message === 'string' ? clipText(p.message, REASON_MAX) : undefined)
-        if (ts !== undefined) updatedAt = ts
+        acc.awaitingUserInput = true
+        acc.turnState = 'needs_input'
+        acc.reason = extractQuestionPrompt(p) ?? (typeof p.message === 'string' ? clipText(p.message, REASON_MAX) : undefined)
+        if (ts !== undefined) acc.updatedAt = ts
       } else if (pt === 'turn_aborted' || pt === 'interrupted') {
-        if (turnId) {
-          turnState = 'ended'
-          endReason = 'interrupted'
-          awaitingUserInput = false
-          endedAt = ts ?? updatedAt ?? startedAt
-          updatedAt = endedAt
+        if (acc.turnId) {
+          acc.turnState = 'ended'
+          acc.endReason = 'interrupted'
+          acc.awaitingUserInput = false
+          acc.endedAt = ts ?? acc.updatedAt ?? acc.startedAt
+          acc.updatedAt = acc.endedAt
         }
       } else if (pt === 'error') {
         const msg = typeof p.message === 'string' ? p.message : ''
-        const retrying = /retrying|attempt \d+/i.test(msg)
-        if (!retrying && turnId) {
-          turnState = 'ended'
-          endReason = RATE_LIMIT_RE.test(msg) ? 'limit' : 'error'
-          reason = clipText(msg, REASON_MAX)
-          awaitingUserInput = false
-          endedAt = ts ?? updatedAt
-          updatedAt = endedAt
+        if (!/retrying|attempt \d+/i.test(msg) && acc.turnId) {
+          acc.turnState = 'ended'
+          acc.endReason = RATE_LIMIT_RE.test(msg) ? 'limit' : 'error'
+          acc.reason = clipText(msg, REASON_MAX)
+          acc.awaitingUserInput = false
+          acc.endedAt = ts ?? acc.updatedAt
+          acc.updatedAt = acc.endedAt
         }
       } else if (pt === 'task_complete') {
         if (typeof p.last_agent_message === 'string') {
           const preview = clipText(p.last_agent_message)
-          if (preview) lastReplyPreview = preview
+          if (preview) acc.lastReplyPreview = preview
         }
-        if (!turnId) {
-          turnId = `${sessionId}:${typeof obj.timestamp === 'string' ? obj.timestamp : `done-${i}`}`
-        }
-        if (awaitingUserInput) {
-          turnState = 'needs_input'
-          if (ts !== undefined) updatedAt = ts
+        acc.turnId ??= `${acc.sessionId}:${typeof obj.timestamp === 'string' ? obj.timestamp : `done-${i}`}`
+        if (acc.awaitingUserInput) {
+          acc.turnState = 'needs_input'
+          if (ts !== undefined) acc.updatedAt = ts
         } else {
-          turnState = 'ended'
-          endReason = 'normal'
-          endedAt = ts ?? updatedAt
-          updatedAt = endedAt
+          acc.turnState = 'ended'
+          acc.endReason = 'normal'
+          acc.endedAt = ts ?? acc.updatedAt
+          acc.updatedAt = acc.endedAt
         }
       }
-      continue
-    }
-
-    if (obj.type === 'response_item') {
-      const pt = typeof p.type === 'string' ? p.type : ''
+    } else if (obj.type === 'response_item') {
       if ((pt === 'function_call' || pt === 'custom_tool_call') && typeof p.name === 'string') {
         if (p.name === 'request_user_input') {
-          awaitingUserInput = true
-          turnState = 'needs_input'
+          acc.awaitingUserInput = true
+          acc.turnState = 'needs_input'
           if (typeof p.arguments === 'string') {
-            try {
-              reason = extractQuestionPrompt(JSON.parse(p.arguments) as Record<string, unknown>)
-            } catch { /* ignore malformed partial args */ }
+            try { acc.reason = extractQuestionPrompt(JSON.parse(p.arguments) as Record<string, unknown>) } catch { /* partial args */ }
           }
         } else {
-          awaitingUserInput = false
-          if (turnId && turnState !== 'ended') turnState = 'working'
+          acc.awaitingUserInput = false
+          if (acc.turnId && acc.turnState !== 'ended') acc.turnState = 'working'
         }
-        if (ts !== undefined) updatedAt = ts
+        if (ts !== undefined) acc.updatedAt = ts
       } else if (pt === 'message' && p.role === 'assistant') {
         const content = Array.isArray(p.content) ? (p.content as Array<{ text?: unknown }>) : []
-        const joined = content
-          .map((c) => (typeof c?.text === 'string' ? c.text : ''))
-          .filter(Boolean)
-          .join('\n')
-        const preview = clipText(joined)
-        if (preview) lastReplyPreview = preview
-        if (ts !== undefined && turnState !== 'ended') updatedAt = ts
+        const preview = clipText(content.map((c) => (typeof c?.text === 'string' ? c.text : '')).filter(Boolean).join('\n'))
+        if (preview) acc.lastReplyPreview = preview
+        if (ts !== undefined && acc.turnState !== 'ended') acc.updatedAt = ts
       }
     }
-  }
-
-  const turn: CanonicalTurnState =
-    turnState === 'none'
-      ? { ...EMPTY_TURN }
-      : {
-          ...(turnId ? { id: turnId } : {}),
-          state: turnState,
-          ...(turnState === 'needs_input'
-            ? { inputKind: 'question' as const, inputSource: 'main' as const }
-            : {}),
-          ...(reason ? { reason } : {}),
-          ...(endReason ? { endReason } : {}),
-          ...(startedAt !== undefined ? { startedAt } : {}),
-          ...(updatedAt !== undefined ? { updatedAt } : {}),
-          ...(endedAt !== undefined ? { endedAt } : {}),
-          initiatedBy: 'unknown',
-          ...(lastReplyPreview ? { lastReplyPreview } : {})
-        }
-
-  return {
-    turn,
-    ...(model ? { model } : {}),
-    ...(usedTokens !== undefined ? { usedTokens } : {}),
-    ...(windowTokens !== undefined ? { windowTokens } : {}),
-    hasTurnAnchor
   }
 }
 
-async function readTailSlice(filePath: string, size: number, maxBytes: number): Promise<string> {
-  const bytes = Math.min(size, maxBytes)
-  const start = size - bytes
+export function parseClaudeTranscript(text: string, sessionId: string): ParsedTranscriptResult {
+  const acc = createAcc(sessionId)
+  feedClaudeLines(acc, text.split('\n'))
+  return finalizeAcc(acc)
+}
+
+export function parseCodexRollout(text: string, sessionId: string): ParsedTranscriptResult {
+  const acc = createAcc(sessionId)
+  feedCodexLines(acc, text.split('\n'))
+  return finalizeAcc(acc)
+}
+
+async function readByteRange(filePath: string, start: number, end: number): Promise<{ buf: Buffer; shortRead: boolean }> {
+  const length = Math.max(0, end - start)
+  if (length === 0) return { buf: Buffer.alloc(0), shortRead: false }
   const handle = await open(filePath, 'r')
   try {
-    const buf = Buffer.alloc(bytes)
-    const { bytesRead } = await handle.read(buf, 0, bytes, start)
-    let text = buf.subarray(0, bytesRead).toString('utf8')
-    if (start > 0) {
-      const nl = text.indexOf('\n')
-      text = nl >= 0 ? text.slice(nl + 1) : ''
+    const buf = Buffer.allocUnsafe(length)
+    let total = 0
+    while (total < length) {
+      const { bytesRead } = await handle.read(buf, total, length - total, start + total)
+      if (bytesRead === 0) break
+      total += bytesRead
     }
-    return text
+    return { buf: buf.subarray(0, total), shortRead: total < length }
   } finally {
     await handle.close()
   }
 }
 
-interface CacheEntry {
+interface IncrementalCacheEntry {
+  ino: number
+  sessionId: string
   fingerprint: string
+  /** Byte offset immediately after the last newline committed into `committedAcc`. */
+  committedOffset: number
+  committedAcc: TranscriptAcc
   parsed: ParsedTranscriptResult
+}
+
+function advanceAccFromBuffer(
+  committedAcc: TranscriptAcc,
+  committedOffset: number,
+  buf: Buffer,
+  dropLeadingPartial: boolean,
+  feed: (acc: TranscriptAcc, lines: string[]) => void
+): { committedOffset: number; committedAcc: TranscriptAcc; parsed: ParsedTranscriptResult } {
+  let sliceStart = 0
+  if (dropLeadingPartial) {
+    const firstNl = buf.indexOf(0x0a)
+    if (firstNl < 0) return { committedOffset: committedOffset + buf.length, committedAcc, parsed: finalizeAcc(committedAcc) }
+    sliceStart = firstNl + 1
+  }
+  const lastNl = buf.lastIndexOf(0x0a)
+  const nextAcc = { ...committedAcc }
+  let nextOffset = committedOffset + sliceStart
+  if (lastNl >= sliceStart) {
+    feed(nextAcc, buf.subarray(sliceStart, lastNl).toString('utf8').split('\n'))
+    nextOffset = committedOffset + lastNl + 1
+  }
+  const tailStart = lastNl >= sliceStart ? lastNl + 1 : sliceStart
+  if (tailStart < buf.length) {
+    const viewAcc = { ...nextAcc }
+    feed(viewAcc, [buf.subarray(tailStart).toString('utf8')])
+    return { committedOffset: nextOffset, committedAcc: nextAcc, parsed: finalizeAcc(viewAcc) }
+  }
+  return { committedOffset: nextOffset, committedAcc: nextAcc, parsed: finalizeAcc(nextAcc) }
+}
+
+type AgentObsTail =
+  | { logStatus: 'ok'; logFingerprint?: string; session: CanonicalSessionState; turn: CanonicalTurnState; background?: { shells: number } }
+  | { logStatus: 'unbound' | 'unreadable'; session?: Partial<CanonicalSessionState> & { provider: CanonicalProvider; sessionId: string }; detail?: string }
+
+function agentObs(agent: OutermostAgentProcess, tail: AgentObsTail, configDir = agent.configDir): PaneObservation {
+  return {
+    probeStatus: 'ok',
+    pane: 'agent',
+    provider: agent.provider,
+    incarnation: agent.incarnation,
+    ...(configDir ? { configDir } : {}),
+    ...(agent.startedAt !== undefined ? { processStartedAt: agent.startedAt } : {}),
+    ...(tail.logStatus === 'unbound' && agent.resumeSessionId ? { resumeSessionId: agent.resumeSessionId } : {}),
+    ...tail
+  }
 }
 
 export interface PaneObserverDeps {
@@ -696,328 +603,202 @@ export interface PaneObserverDeps {
   claudeTranscriptHintFor?(nodeId: string, sessionId: string): string | undefined
 }
 
-/** Stateful stat-cached observer over local tmux panes. Read-only against provider files. */
+/** Stat- and byte-offset-cached incremental JSONL reader (exported for unit tests and profiling). */
+export function createTranscriptTailReader(
+  cache = new Map<string, IncrementalCacheEntry>()
+) {
+  return {
+    cache,
+    async read(
+      filePath: string,
+      sessionId: string,
+      feed: (acc: TranscriptAcc, lines: string[]) => void
+    ): Promise<{ kind: 'ok'; fingerprint: string; parsed: ParsedTranscriptResult } | { kind: 'missing' } | { kind: 'unreadable'; detail: string }> {
+      let info
+      try {
+        info = await stat(filePath)
+      } catch (err) {
+        cache.delete(filePath)
+        const code = (err as NodeJS.ErrnoException | null)?.code
+        return code === 'ENOENT' ? { kind: 'missing' } : { kind: 'unreadable', detail: `Could not stat transcript (${code ?? 'error'}).` }
+      }
+      if (!info.isFile()) {
+        cache.delete(filePath)
+        return { kind: 'unreadable', detail: 'Transcript path is not a regular file.' }
+      }
+      const fingerprint = `${info.ino}:${info.size}:${Math.round(info.mtimeMs)}`
+      const hit = cache.get(filePath)
+      if (hit && hit.sessionId === sessionId && hit.fingerprint === fingerprint) {
+        return { kind: 'ok', fingerprint, parsed: hit.parsed }
+      }
+      try {
+        if (hit && hit.sessionId === sessionId && hit.ino === info.ino && info.size >= hit.committedOffset) {
+          const { buf: delta, shortRead } = await readByteRange(filePath, hit.committedOffset, info.size)
+          const next = advanceAccFromBuffer(hit.committedAcc, hit.committedOffset, delta, false, feed)
+          if (!shortRead) cache.set(filePath, { ino: info.ino, sessionId, fingerprint, ...next })
+          return { kind: 'ok', fingerprint, parsed: next.parsed }
+        }
+        let cap = INITIAL_TAIL_BYTES
+        while (true) {
+          const start = Math.max(0, info.size - cap)
+          const { buf, shortRead } = await readByteRange(filePath, start, info.size)
+          const next = advanceAccFromBuffer(createAcc(sessionId), start, buf, start > 0, feed)
+          if ((next.parsed.hasTurnAnchor && next.parsed.model) || info.size <= cap || cap >= MAX_TAIL_BYTES || shortRead) {
+            if (!shortRead) cache.set(filePath, { ino: info.ino, sessionId, fingerprint, ...next })
+            return { kind: 'ok', fingerprint, parsed: next.parsed }
+          }
+          cap = Math.min(MAX_TAIL_BYTES, cap * 4)
+        }
+      } catch (err) {
+        cache.delete(filePath)
+        const code = (err as NodeJS.ErrnoException | null)?.code
+        return { kind: 'unreadable', detail: `Could not read transcript (${code ?? 'error'}).` }
+      }
+    }
+  }
+}
+
+export { feedClaudeLines, feedCodexLines }
+
+/** Stateful incremental byte-offset observer over local tmux panes. Read-only against provider files. */
 export function createLocalPaneObserver(deps: PaneObserverDeps): {
+  beginPass(): void
+  endPass(): void
   observePane(pane: LocalPaneDescriptor): Promise<PaneObservation>
   pruneCache(activePaths: ReadonlySet<string>): void
 } {
-  const cache = new Map<string, CacheEntry>()
+  const reader = createTranscriptTailReader()
+  const cache = reader.cache
+  let activeTranscripts: Set<string> | null = null
+  let activeAgyPaths: Set<string> | null = null
 
-  type ParseCachedOutcome =
-    | { kind: 'ok'; fingerprint: string; parsed: ParsedTranscriptResult }
-    | { kind: 'missing' }
-    | { kind: 'unreadable'; detail: string }
-
-  async function parseCached(
-    filePath: string,
-    sessionId: string,
-    parser: (text: string, sid: string) => ParsedTranscriptResult
-  ): Promise<ParseCachedOutcome> {
-    let info
-    try {
-      info = await stat(filePath)
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code
-      if (code === 'ENOENT') return { kind: 'missing' }
-      return { kind: 'unreadable', detail: `Could not stat transcript (${code ?? 'error'}).` }
-    }
-    if (!info.isFile()) return { kind: 'unreadable', detail: 'Transcript path is not a regular file.' }
-    const fingerprint = `${info.ino}:${info.size}:${Math.round(info.mtimeMs)}`
-    const hit = cache.get(filePath)
-    if (hit && hit.fingerprint === fingerprint) return { kind: 'ok', ...hit }
-    try {
-      let cap = INITIAL_TAIL_BYTES
-      let parsed: ParsedTranscriptResult
-      while (true) {
-        const text = await readTailSlice(filePath, info.size, cap)
-        parsed = parser(text, sessionId)
-        if ((parsed.hasTurnAnchor && parsed.model) || info.size <= cap || cap >= MAX_TAIL_BYTES) {
-          break
-        }
-        cap = Math.min(MAX_TAIL_BYTES, cap * 2)
-      }
-      const entry: CacheEntry = { fingerprint, parsed }
-      cache.set(filePath, entry)
-      return { kind: 'ok', ...entry }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code
-      return { kind: 'unreadable', detail: `Could not read transcript (${code ?? 'error'}).` }
-    }
+  async function parseCached(filePath: string, sessionId: string, feed: (acc: TranscriptAcc, lines: string[]) => void) {
+    const res = await reader.read(filePath, sessionId, feed)
+    if (res.kind === 'ok') activeTranscripts?.add(filePath)
+    return res
   }
 
   async function observeClaude(agent: OutermostAgentProcess, nodeId: string): Promise<PaneObservation> {
     const configDir = agent.configDir ?? resolve(join(homedir(), '.claude'))
     const account = claudeAccountFromConfigDir(configDir)
-    const sessionFile = join(configDir, 'sessions', `${agent.incarnation.pid}.json`)
-    let sessionMeta: { sessionId?: unknown; cwd?: unknown; procStart?: unknown; name?: unknown }
+    let meta: { sessionId?: unknown; cwd?: unknown; procStart?: unknown }
     try {
-      sessionMeta = JSON.parse(await readFile(sessionFile, 'utf8')) as typeof sessionMeta
+      meta = JSON.parse(await readFile(join(configDir, 'sessions', `${agent.incarnation.pid}.json`), 'utf8')) as typeof meta
     } catch {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        resumeSessionId: agent.resumeSessionId,
-        logStatus: 'unbound'
-      }
+      return agentObs(agent, { logStatus: 'unbound' }, configDir)
     }
-    if (
-      typeof sessionMeta.procStart === 'string' &&
-      sessionMeta.procStart !== agent.incarnation.startTicks
-    ) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        resumeSessionId: agent.resumeSessionId,
-        logStatus: 'unbound'
-      }
+    const procStart =
+      typeof meta.procStart === 'string' && meta.procStart.length > 0
+        ? meta.procStart
+        : typeof meta.procStart === 'number' && Number.isFinite(meta.procStart)
+          ? String(meta.procStart)
+          : undefined
+    if (procStart !== undefined && procStart !== agent.incarnation.startTicks) {
+      return agentObs(agent, { logStatus: 'unbound' }, configDir)
     }
-    const sessionId = typeof sessionMeta.sessionId === 'string' && sessionMeta.sessionId ? sessionMeta.sessionId : null
-    if (!sessionId) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        resumeSessionId: agent.resumeSessionId,
-        logStatus: 'unbound'
-      }
-    }
-    const cwd = typeof sessionMeta.cwd === 'string' && sessionMeta.cwd ? sessionMeta.cwd : undefined
-    const candidatePath = cwd
-      ? join(configDir, 'projects', encodeClaudeProjectSlug(cwd), `${sessionId}.jsonl`)
-      : deps.claudeTranscriptHintFor?.(nodeId, sessionId)
+    const sessionId = typeof meta.sessionId === 'string' && meta.sessionId ? meta.sessionId : null
+    if (!sessionId) return agentObs(agent, { logStatus: 'unbound' }, configDir)
+    const candidatePath =
+      typeof meta.cwd === 'string' && meta.cwd
+        ? join(configDir, 'projects', encodeClaudeProjectSlug(meta.cwd), `${sessionId}.jsonl`)
+        : deps.claudeTranscriptHintFor?.(nodeId, sessionId)
     if (!candidatePath) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        logStatus: 'unreadable',
-        session: { provider: 'claude', sessionId, account },
-        detail: 'Claude session metadata lacks a working directory.'
-      }
+      return agentObs(agent, { logStatus: 'unreadable', session: { provider: 'claude', sessionId, account }, detail: 'Claude session metadata lacks a working directory.' }, configDir)
     }
-    const result = await parseCached(candidatePath, sessionId, parseClaudeTranscript)
-    if (result.kind === 'missing') {
-      // A brand-new session before its first user prompt has no `.jsonl` file on disk yet.
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        logStatus: 'ok',
-        session: { provider: 'claude', sessionId, account },
-        turn: { ...EMPTY_TURN }
-      }
+    const res = await parseCached(candidatePath, sessionId, feedClaudeLines)
+    if (res.kind === 'missing') {
+      return agentObs(agent, { logStatus: 'ok', session: { provider: 'claude', sessionId, account }, turn: { ...EMPTY_TURN } }, configDir)
     }
-    if (result.kind === 'unreadable') {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'claude',
-        incarnation: agent.incarnation,
-        configDir,
-        processStartedAt: agent.startedAt,
-        logStatus: 'unreadable',
-        session: { provider: 'claude', sessionId, account },
-        detail: result.detail
-      }
+    if (res.kind === 'unreadable') {
+      return agentObs(agent, { logStatus: 'unreadable', session: { provider: 'claude', sessionId, account }, detail: res.detail }, configDir)
     }
-    const session: CanonicalSessionState = {
-      provider: 'claude',
-      sessionId,
-      account,
-      ...(result.parsed.model ? { model: result.parsed.model } : {}),
-      ...(result.parsed.usedTokens !== undefined ? { usedTokens: result.parsed.usedTokens } : {}),
-      ...(result.parsed.windowTokens !== undefined ? { windowTokens: result.parsed.windowTokens } : {}),
-      ...(result.parsed.title ? { title: result.parsed.title } : {})
-    }
-    return {
-      probeStatus: 'ok',
-      pane: 'agent',
-      provider: 'claude',
-      incarnation: agent.incarnation,
-      configDir,
-      processStartedAt: agent.startedAt,
-      logStatus: 'ok',
-      logFingerprint: result.fingerprint,
-      session,
-      turn: result.parsed.turn
-    }
+    const { turn, model, usedTokens, windowTokens, title } = res.parsed
+    return agentObs(agent, { logStatus: 'ok', logFingerprint: res.fingerprint, session: { provider: 'claude', sessionId, account, model, usedTokens, windowTokens, title }, turn }, configDir)
   }
 
   async function observeCodex(agent: OutermostAgentProcess, nodeId: string): Promise<PaneObservation> {
     const binding = deps.codexBindingFor(nodeId)
-    if (!binding) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'codex',
-        incarnation: agent.incarnation,
-        configDir: agent.configDir,
-        processStartedAt: agent.startedAt,
-        resumeSessionId: agent.resumeSessionId,
-        logStatus: 'unbound'
-      }
-    }
-    const result = await parseCached(binding.transcriptPath, binding.sessionId, parseCodexRollout)
-    if (result.kind !== 'ok') {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'codex',
-        incarnation: agent.incarnation,
-        configDir: agent.configDir,
-        processStartedAt: agent.startedAt,
+    if (!binding) return agentObs(agent, { logStatus: 'unbound' })
+    const res = await parseCached(binding.transcriptPath, binding.sessionId, feedCodexLines)
+    if (res.kind !== 'ok') {
+      return agentObs(agent, {
         logStatus: 'unreadable',
         session: { provider: 'codex', sessionId: binding.sessionId },
-        detail: result.kind === 'unreadable' ? result.detail : 'Codex rollout file not found.'
-      }
+        detail: res.kind === 'unreadable' ? res.detail : 'Codex rollout file not found.'
+      })
     }
-    const session: CanonicalSessionState = {
-      provider: 'codex',
-      sessionId: binding.sessionId,
-      ...(result.parsed.model ? { model: result.parsed.model } : {}),
-      ...(result.parsed.usedTokens !== undefined ? { usedTokens: result.parsed.usedTokens } : {}),
-      ...(result.parsed.windowTokens !== undefined ? { windowTokens: result.parsed.windowTokens } : {})
-    }
-    return {
-      probeStatus: 'ok',
-      pane: 'agent',
-      provider: 'codex',
-      incarnation: agent.incarnation,
-      configDir: agent.configDir,
-      processStartedAt: agent.startedAt,
-      logStatus: 'ok',
-      logFingerprint: result.fingerprint,
-      session,
-      turn: result.parsed.turn
-    }
+    const { turn, model, usedTokens, windowTokens } = res.parsed
+    return agentObs(agent, { logStatus: 'ok', logFingerprint: res.fingerprint, session: { provider: 'codex', sessionId: binding.sessionId, model, usedTokens, windowTokens }, turn })
   }
 
   async function observeAntigravity(agent: OutermostAgentProcess): Promise<PaneObservation> {
     const dbPath = await conversationForPane(agent.incarnation.pid)
-    if (!dbPath) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'antigravity',
-        incarnation: agent.incarnation,
-        processStartedAt: agent.startedAt,
-        logStatus: 'unbound'
-      }
-    }
+    if (!dbPath) return agentObs(agent, { logStatus: 'unbound' })
+    activeAgyPaths?.add(dbPath)
     const conversationId = basename(dbPath, '.db')
-    const hasChild = await pidHasChild(agent.incarnation.pid)
+    const hasChild = (await readDirectChildren(agent.incarnation.pid)).length > 0
     const detail = await readConversationDetailed(dbPath, hasChild)
     if (!detail.readable) {
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: 'antigravity',
-        incarnation: agent.incarnation,
-        processStartedAt: agent.startedAt,
+      return agentObs(agent, {
         logStatus: 'unreadable',
         session: { provider: 'antigravity', sessionId: conversationId },
         detail: 'Antigravity conversation database could not be read.'
-      }
+      })
     }
-    const turnId =
-      detail.turnAnchorIdx !== undefined ? `${conversationId}:${detail.turnAnchorIdx}` : undefined
-    let turn: CanonicalTurnState
-    if (!detail.turn) {
-      turn = { ...EMPTY_TURN }
-    } else if (detail.turn === 'working') {
-      turn = {
-        ...(turnId ? { id: turnId } : {}),
-        state: 'working',
-        ...(detail.turnStartedAt !== undefined ? { startedAt: detail.turnStartedAt } : {}),
-        ...(detail.turnUpdatedAt !== undefined ? { updatedAt: detail.turnUpdatedAt } : {}),
-        initiatedBy: 'unknown'
-      }
-    } else if (detail.turn === 'waiting') {
-      turn = {
-        ...(turnId ? { id: turnId } : {}),
-        state: 'needs_input',
-        inputKind: 'question',
-        inputSource: 'main',
-        ...(detail.turnStartedAt !== undefined ? { startedAt: detail.turnStartedAt } : {}),
-        ...(detail.turnUpdatedAt !== undefined ? { updatedAt: detail.turnUpdatedAt } : {}),
-        initiatedBy: 'unknown'
-      }
-    } else {
-      turn = {
-        ...(turnId ? { id: turnId } : {}),
-        state: 'ended',
-        endReason: detail.endReason ?? (detail.turn === 'limit' ? 'limit' : 'normal'),
-        ...(detail.turnStartedAt !== undefined ? { startedAt: detail.turnStartedAt } : {}),
-        ...(detail.turnUpdatedAt !== undefined ? { updatedAt: detail.turnUpdatedAt, endedAt: detail.turnUpdatedAt } : {}),
-        initiatedBy: 'unknown',
-        ...(detail.lastReplyPreview ? { lastReplyPreview: detail.lastReplyPreview } : {})
-      }
-    }
-    const session: CanonicalSessionState = {
-      provider: 'antigravity',
-      sessionId: conversationId,
-      ...(detail.model ? { model: detail.model } : {}),
-      ...(detail.modelLabel ? { modelLabel: detail.modelLabel } : {}),
-      ...(detail.usedTokens !== undefined ? { usedTokens: detail.usedTokens } : {}),
-      ...(detail.windowTokens !== undefined ? { windowTokens: detail.windowTokens } : {})
-    }
-    return {
-      probeStatus: 'ok',
-      pane: 'agent',
-      provider: 'antigravity',
-      incarnation: agent.incarnation,
-      processStartedAt: agent.startedAt,
+    const id = detail.turnAnchorIdx !== undefined ? `${conversationId}:${detail.turnAnchorIdx}` : undefined
+    const turn: CanonicalTurnState = !detail.turn
+      ? { ...EMPTY_TURN }
+      : detail.turn === 'working'
+        ? { id, state: 'working', startedAt: detail.turnStartedAt, updatedAt: detail.turnUpdatedAt, initiatedBy: 'unknown' }
+        : detail.turn === 'waiting'
+          ? { id, state: 'needs_input', inputKind: 'question', inputSource: 'main', startedAt: detail.turnStartedAt, updatedAt: detail.turnUpdatedAt, initiatedBy: 'unknown' }
+          : {
+              id,
+              state: 'ended',
+              endReason: detail.endReason ?? (detail.turn === 'limit' ? 'limit' : 'normal'),
+              resetsAt: detail.resetsAt,
+              reason: detail.errorReason,
+              startedAt: detail.turnStartedAt,
+              updatedAt: detail.turnUpdatedAt,
+              endedAt: detail.turnUpdatedAt,
+              initiatedBy: 'unknown',
+              lastReplyPreview: detail.lastReplyPreview
+            }
+    return agentObs(agent, {
       logStatus: 'ok',
       logFingerprint: detail.fingerprint,
-      session,
+      session: { provider: 'antigravity', sessionId: conversationId, model: detail.model, modelLabel: detail.modelLabel, usedTokens: detail.usedTokens, windowTokens: detail.windowTokens },
       turn,
       background: { shells: detail.backgroundShellCount }
-    }
+    })
+  }
+
+  function pruneCache(activePaths: ReadonlySet<string>): void {
+    for (const key of cache.keys()) if (!activePaths.has(key)) cache.delete(key)
   }
 
   return {
+    beginPass() {
+      activeTranscripts = new Set()
+      activeAgyPaths = new Set()
+    },
+    endPass() {
+      if (activeTranscripts) pruneCache(activeTranscripts)
+      if (activeAgyPaths) pruneAntigravityCache(activeAgyPaths)
+      activeTranscripts = null
+      activeAgyPaths = null
+    },
     async observePane(pane) {
       if (pane.dead || !Number.isSafeInteger(pane.panePid) || pane.panePid <= 1) {
         return { probeStatus: 'ok', pane: 'dead' }
       }
       const agent = await findOutermostAgent(pane.panePid)
-      if (!agent) {
-        return { probeStatus: 'ok', pane: 'shell' }
-      }
+      if (!agent) return { probeStatus: 'ok', pane: 'shell' }
       if (agent.provider === 'claude') return observeClaude(agent, pane.nodeId)
       if (agent.provider === 'codex') return observeCodex(agent, pane.nodeId)
       if (agent.provider === 'antigravity') return observeAntigravity(agent)
-      return {
-        probeStatus: 'ok',
-        pane: 'agent',
-        provider: agent.provider,
-        incarnation: agent.incarnation,
-        processStartedAt: agent.startedAt,
-        resumeSessionId: agent.resumeSessionId,
-        logStatus: 'unbound'
-      }
+      return agentObs(agent, { logStatus: 'unbound' })
     },
-    pruneCache(activePaths) {
-      for (const key of cache.keys()) {
-        if (!activePaths.has(key)) cache.delete(key)
-      }
-    }
+    pruneCache
   }
 }

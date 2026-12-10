@@ -324,7 +324,7 @@ import {
 import { useProjects } from '../state/projects'
 import { NO_BACKGROUND, useExternalBoard } from '../state/externalTaskBoard'
 import { useAgentStatus } from '../state/agentStatus'
-import type { CanonicalNodeState } from '@shared/canonical-node-state'
+import { hasBackgroundShells, type CanonicalNodeState } from '@shared/canonical-node-state'
 import { normalizeSessionLabel } from '../lib/sessionLabel'
 import { seedAgentStatusFromHost } from '../lib/seedAgentStatus'
 import { runFailureProbe } from '../lib/failureProbe'
@@ -10777,15 +10777,51 @@ export function Canvas() {
         nodeId
       })
     }
+    let disposed = false
+    let snapshotSeq = 0
+    let snapshotInFlight = false
+    const pullCanonicalSnapshot = (initial = false) => {
+      if (disposed || snapshotInFlight) return
+      if (typeof api.nodeStateSnapshot !== 'function') {
+        if (initial) void seedAgentStatusFromHost(api, useAgentStatus)
+        return
+      }
+      snapshotInFlight = true
+      const seq = ++snapshotSeq
+      void api
+        .nodeStateSnapshot()
+        .then((snapshot) => {
+          if (disposed || seq !== snapshotSeq) return
+          if (snapshot?.v === 2 && snapshot.nodes) {
+            useAgentStatus.getState().applyCanonicalSnapshot(snapshot)
+            for (const node of Object.values(snapshot.nodes)) syncCanonicalContext(node)
+          } else if (initial) {
+            void seedAgentStatusFromHost(api, useAgentStatus)
+          }
+        })
+        .catch(() => {
+          if (!disposed && initial) void seedAgentStatusFromHost(api, useAgentStatus)
+        })
+        .finally(() => {
+          snapshotInFlight = false
+        })
+    }
     const lastNotifiedTurnById = new Map<string, string>()
     const unsubscribeCanonical = api.onNodeStatePatch?.((patch) => {
       const store = useAgentStatus.getState()
+      if (!store.canonicalAuthoritative) {
+        pullCanonicalSnapshot(false)
+        return
+      }
+      if (store.canonicalBootId && patch.bootId !== store.canonicalBootId) {
+        pullCanonicalSnapshot(false)
+        return
+      }
+      if (patch.rev <= store.canonicalRev) return
       const prevMap = store.canonicalById
-      const wasAuthoritative = store.canonicalAuthoritative
       store.applyCanonicalPatch(patch)
       for (const next of patch.updated) {
         syncCanonicalContext(next)
-        if (!wasAuthoritative) continue
         const prev = prevMap[next.nodeId]
         if (!prev) continue
         const provider = next.session?.provider ?? next.process.provider
@@ -10796,9 +10832,11 @@ export function Canvas() {
         const becameEnded =
           prev.turn.state === 'working' ||
           prev.turn.state === 'needs_input' ||
+          hasBackgroundShells(prev) ||
           (prev.process.status === 'running' && prev.turn.id !== next.turn.id)
         if (
           next.turn.state === 'ended' &&
+          !hasBackgroundShells(next) &&
           next.turn.endReason !== 'interrupted' &&
           next.turn.id &&
           becameEnded &&
@@ -11043,24 +11081,12 @@ export function Canvas() {
     // any event arriving during the round-trip wins (the store refuses to clobber a live state).
     // Fire-and-forget and never throws: no snapshot (older host, E_UNSUPPORTED, dropped socket)
     // simply leaves the badges as they were.
-    if (typeof api.nodeStateSnapshot === 'function') {
-      void api
-        .nodeStateSnapshot()
-        .then((snapshot) => {
-          if (snapshot?.v === 2 && snapshot.nodes) {
-            useAgentStatus.getState().applyCanonicalSnapshot(snapshot)
-            for (const node of Object.values(snapshot.nodes)) syncCanonicalContext(node)
-          } else {
-            void seedAgentStatusFromHost(api, useAgentStatus)
-          }
-        })
-        .catch(() => {
-          void seedAgentStatusFromHost(api, useAgentStatus)
-        })
-    } else {
-      void seedAgentStatusFromHost(api, useAgentStatus)
-    }
+    pullCanonicalSnapshot(true)
+    const onWorkspaceResync = () => pullCanonicalSnapshot(false)
+    window.addEventListener('nodeterm:workspace-resync', onWorkspaceResync)
     return () => {
+      disposed = true
+      window.removeEventListener('nodeterm:workspace-resync', onWorkspaceResync)
       unsubscribe()
       unsubscribeCanonical?.()
     }
@@ -11138,7 +11164,7 @@ export function Canvas() {
       ? (ids: string[]) => api.nodePaneEvidence(ids)
       : undefined
     const pass = async (): Promise<void> => {
-      if (inFlight || disposed) return
+      if (inFlight || disposed || useAgentStatus.getState().canonicalAuthoritative) return
       inFlight = true
       try {
         const cs = useAgentStatus.getState()

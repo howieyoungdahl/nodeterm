@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { KanbanLabel, ProjectKanban } from '@shared/types'
 import { AGENT_CONFIG, BUILTIN_AGENT_IDS, type AgentId } from '@shared/agents/config'
-import { canonicalTurnClockMs, deriveCanonicalNodeStatus, isCanonicalNodeUnread } from '@shared/canonical-node-state'
+import { canonicalTurnClockMs, deriveCanonicalLifecycle, hasBackgroundShells, isCanonicalNodeUnread } from '@shared/canonical-node-state'
 import { useViewMode } from '../../state/viewMode'
 import { useProjects } from '../../state/projects'
 import { cardLinkHref, NO_BACKGROUND, taskBoardHref, taskDisplayTitle, useExternalBoard } from '../../state/externalTaskBoard'
@@ -216,32 +216,49 @@ export const KanbanView = memo(function KanbanView({
   const setLaneOrigin = useViewMode(s => s.setLaneOrigin)
   const laneRows = useMemo(() => {
     const map = new Map<string, NonNullable<typeof laneStatus>['rows'][number]>()
-    const now = Date.now()
     for (const row of laneStatus?.rows ?? []) {
       const canonical = canonicalById[row.node]
       if (canonical) {
-        const kind = deriveCanonicalNodeStatus(canonical, now).kind
+        const lifecycle = deriveCanonicalLifecycle(canonical)
         const unseen = isCanonicalNodeUnread(canonical)
-        const clockMs = canonicalTurnClockMs(canonical)
+        const endedAtMs = canonical.turn.state === 'ended' ? canonicalTurnClockMs(canonical) : undefined
         const nextRow = {
           ...row,
           unseen,
           unseen_pinned: canonical.attention.pinnedUnreadTurnId !== undefined &&
             canonical.attention.pinnedUnreadTurnId === canonical.turn.id,
-          ...(clockMs !== undefined ? { turn_ended_at: new Date(clockMs).toISOString() } : {})
+          ...(endedAtMs !== undefined ? { turn_ended_at: new Date(endedAtMs).toISOString() } : {})
         }
-        if (kind === 'working') {
+        if (lifecycle === 'working') {
           nextRow.state = 'working'
+          nextRow.needs_person = false
           nextRow.unseen = false
-        } else if (kind === 'blocked' || kind === 'waiting') {
+        } else if (lifecycle === 'waiting') {
           nextRow.state = 'waiting'
-          nextRow.needs_person = true
-          nextRow.unseen = false
-        } else if (nextRow.state === 'working') {
-          nextRow.state = 'idle'
-          if (canonical.turn.initiatedBy === 'human' && !nextRow.reason) {
-            nextRow.reason = 'replied to a person'
+          if (canonical.turn.state === 'needs_input') {
+            nextRow.needs_person = true
+            nextRow.reason = 'agent prompt'
+            nextRow.unseen = false
+          } else if (hasBackgroundShells(canonical)) {
+            nextRow.reason = 'background command'
+            nextRow.needs_person = false
+            nextRow.unseen = false
+          } else if (canonical.turn.state === 'ended' && canonical.turn.endReason === 'limit') {
+            nextRow.reason = 'usage limit'
+            nextRow.needs_person = false
           }
+        } else if (lifecycle === 'error') {
+          nextRow.state = 'idle'
+          nextRow.needs_person = false
+          nextRow.reason = 'turn ended in an error'
+        } else if (
+          nextRow.state === 'working' ||
+          (nextRow.state === 'waiting' &&
+            (nextRow.reason === 'agent prompt' || nextRow.reason === 'background command' || nextRow.reason === 'usage limit'))
+        ) {
+          nextRow.state = 'idle'
+          nextRow.needs_person = false
+          nextRow.reason = canonical.turn.initiatedBy === 'human' ? 'replied to a person' : undefined
         }
         map.set(row.node, nextRow)
         continue
@@ -287,7 +304,10 @@ export const KanbanView = memo(function KanbanView({
       if (session.kind !== 'terminal' || laneRows.has(session.id)) continue
       const status = s.byId[session.id]
       if (!session.agentId && !status?.agentId && !status?.antigravity?.active) continue
-      lanes[session.id] = liveLane(statusViewFor(status, Date.now()).kind)
+      const canonical = s.canonicalById[session.id]
+      lanes[session.id] = canonical && hasBackgroundShells(canonical)
+        ? 'idle'
+        : liveLane(statusViewFor(status, Date.now()).kind)
     }
     return lanes
   }))

@@ -265,5 +265,132 @@ describe('createCanonicalNodeStateService', () => {
     })
     expect(reloaded.get('term-a')?.attention.pinnedUnreadTurnId).toBe('sid-a:u1')
     expect(isCanonicalNodeUnread(reloaded.get('term-a')!)).toBe(true)
+
+    // removeNodes clears deleted cards immediately and emits a removal patch.
+    const removedPatches: CanonicalNodeStatePatch[] = []
+    const svc2 = createCanonicalNodeStateService({
+      dataDir,
+      listPanes: async () => [],
+      observePane: async () => obs,
+      onPatch: (p) => removedPatches.push(p),
+      now: () => now
+    })
+    svc2.removeNodes(['term-a'])
+    expect(svc2.get('term-a')).toBeUndefined()
+    expect(removedPatches.at(-1)?.removed).toEqual(['term-a'])
+  })
+
+  it('ends Claude turn on refusal stop_reason and clears main input overlay on non-interrupted done hook', async () => {
+    const lines = [
+      JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-12-09T21:00:00.000Z', message: { content: 'write' } }),
+      JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T21:00:10.000Z', message: { stop_reason: 'refusal', content: [{ type: 'text', text: 'cannot comply' }] } })
+    ].join('\n')
+    const parsed = parseClaudeTranscript(lines, 'sid-mt')
+    expect(parsed.turn.state).toBe('ended')
+    expect(parsed.turn.endReason).toBe('normal')
+
+    const dataDir = makeTempDir()
+    const obs: PaneObservation = {
+      probeStatus: 'ok',
+      pane: 'agent',
+      provider: 'claude',
+      incarnation: { pid: 10, startTicks: '20' },
+      processStartedAt: 1000,
+      logStatus: 'ok',
+      logFingerprint: 'fp-same',
+      session: { provider: 'claude', sessionId: 'sid-1' },
+      turn: { id: 'sid-1:u1', state: 'ended', endReason: 'normal', startedAt: 1000, updatedAt: 2000, endedAt: 2000, initiatedBy: 'human' }
+    }
+    const svc = createCanonicalNodeStateService({
+      dataDir,
+      listPanes: async () => [{ nodeId: 'n1', dead: false, panePid: 9, command: 'claude' }],
+      observePane: async () => obs,
+      now: () => 3000
+    })
+    await svc.refreshNow()
+    svc.observeHookEvent({ nodeId: 'n1', agentId: 'claude', kind: 'state', state: 'blocked', pendingId: 'p1', sessionId: 'sid-1' })
+    expect(svc.get('n1')?.turn.state).toBe('needs_input')
+    expect(svc.get('n1')?.turn.pendingId).toBe('p1')
+    // Replacement approval hook updates pendingId immediately before the next sweep.
+    svc.observeHookEvent({ nodeId: 'n1', agentId: 'claude', kind: 'state', state: 'blocked', pendingId: 'p2', sessionId: 'sid-1' })
+    expect(svc.get('n1')?.turn.pendingId).toBe('p2')
+    svc.observeHookEvent({ nodeId: 'n1', agentId: 'claude', kind: 'state', state: 'done', sessionId: 'sid-1' })
+    await svc.refreshNow()
+    expect(svc.get('n1')?.turn.state).toBe('ended')
+  })
+
+  it('prunes absent dead entries after the 7-day retention window even with periodic sweeps', async () => {
+    const dataDir = makeTempDir()
+    let now = 1_796_852_000_000
+    let present = true
+    const obs: PaneObservation = {
+      probeStatus: 'ok',
+      pane: 'agent',
+      provider: 'claude',
+      incarnation: { pid: 10, startTicks: '20' },
+      processStartedAt: now,
+      logStatus: 'ok',
+      session: { provider: 'claude', sessionId: 'sid-old' },
+      turn: { id: 'sid-old:u1', state: 'ended', endReason: 'normal', startedAt: now, updatedAt: now, endedAt: now, initiatedBy: 'unknown' }
+    }
+    const svc = createCanonicalNodeStateService({
+      dataDir,
+      listPanes: async () => (present ? [{ nodeId: 'n-old', dead: false, panePid: 9, command: 'claude' }] : []),
+      observePane: async () => obs,
+      now: () => now
+    })
+    await svc.refreshNow()
+    present = false
+    now += 60_000
+    await svc.refreshNow()
+    expect(svc.get('n-old')?.process.status).toBe('dead')
+    now += 4 * 24 * 60 * 60_000
+    await svc.refreshNow()
+    expect(svc.get('n-old')).toBeDefined()
+    now += 4 * 24 * 60 * 60_000
+    await svc.refreshNow()
+    expect(svc.get('n-old')).toBeUndefined()
+  })
+
+  it('ends Antigravity turn on a closing reply even when an earlier background command step stays RUNNING', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const { readConversationDetailed } = await import('./antigravity-session')
+    const dbPath = join(makeTempDir(), 'conv.db')
+    const db = new DatabaseSync(dbPath)
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, metadata BLOB); CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);')
+    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(0, 14, 3, Buffer.from('go'))
+    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(1, 132, 2, Buffer.from('bg cmd'))
+    db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)').run(2, 15, 3, Buffer.from('watching'))
+    db.close()
+
+    const withChild = await readConversationDetailed(dbPath, true)
+    expect(withChild.turn).toBe('idle')
+    expect(withChild.backgroundShellCount).toBe(1)
+
+    const withoutChild = await readConversationDetailed(dbPath, false)
+    expect(withoutChild.turn).toBe('idle')
+    expect(withoutChild.backgroundShellCount).toBe(0)
+  })
+
+  it('reads appended Claude JSONL bytes incrementally across partial split lines and resets on truncation', async () => {
+    const { appendFileSync } = await import('node:fs')
+    const { createTranscriptTailReader, feedClaudeLines } = await import('./node-state-adapters')
+    const reader = createTranscriptTailReader()
+    const file = join(makeTempDir(), 'session.jsonl')
+    const u1 = JSON.stringify({ type: 'user', uuid: 'u1', timestamp: '2026-12-09T21:00:00.000Z', message: { content: 'hi' } }) + '\n'
+    const a1 = JSON.stringify({ type: 'assistant', timestamp: '2026-12-09T21:00:02.000Z', message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'hello' }] } }) + '\n'
+    writeFileSync(file, u1 + a1.slice(0, 20))
+    const r1 = await reader.read(file, 's1', feedClaudeLines)
+    expect(r1.kind === 'ok' && r1.parsed.turn.state).toBe('working')
+
+    appendFileSync(file, a1.slice(20))
+    const r2 = await reader.read(file, 's1', feedClaudeLines)
+    expect(r2.kind === 'ok' && r2.parsed.turn.state).toBe('ended')
+    expect(r2.kind === 'ok' && r2.parsed.turn.lastReplyPreview).toBe('hello')
+
+    // Truncation / rewrite resets cleanly.
+    writeFileSync(file, u1)
+    const r3 = await reader.read(file, 's1', feedClaudeLines)
+    expect(r3.kind === 'ok' && r3.parsed.turn.state).toBe('working')
   })
 })

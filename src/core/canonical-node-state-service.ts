@@ -1,12 +1,10 @@
 // Authoritative server-side runtime store for Canonical NodeState (v2).
 //
-// Owns:
-//   - atomic disk persistence at `<dataDir>/node-state-v2.json` (7-day retention)
-//   - one-time migration of `lastSeenAt` / `lastUserInputAt` from legacy `agent-status.json`
-//   - single-flight periodic pane + disk observation (5 s sweep, coalesced 120 ms hook wake-ups)
-//   - ephemeral incarnation-scoped hook hints (5 s optimistic pending turn, held approval ticket)
-//   - monotonic patch emission whenever a node's semantic state actually changes
+// Owns atomic persistence at `<dataDir>/node-state-v2.json` (7-day retention), one-time seen/input
+// timestamp hydration from legacy `agent-status.json`, single-flight pane observation (5 s sweep,
+// coalesced 120 ms hook wake-ups), incarnation-scoped hook hints, and monotonic patch emission.
 
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { NormalizedAgentEvent } from '../shared/agents/normalize'
@@ -18,10 +16,11 @@ import {
   applyMarkSeen,
   applyPinUnread,
   applyRecordUserInput,
-  applySetUrgent,
   canonicalStatesEqual,
   createEmptyNodeState,
+  finalizeNodeState,
   reconcilePaneObservation,
+  resolveTurnInitiator,
   sameIncarnation,
   type CanonicalNodeState,
   type CanonicalNodeStatePatch,
@@ -53,7 +52,6 @@ interface NodeRuntime {
   codexBinding?: { sessionId: string; transcriptPath: string }
   claudeTranscriptHints: Map<string, string>
   fallbackHookState?: FallbackHookState
-  /** Imported once from legacy `agent-status.json` so already-read threads do not flash unread on upgrade. */
   legacyLastSeenAt?: number
 }
 
@@ -62,9 +60,12 @@ export interface CanonicalNodeStateServiceDeps {
   /** Lists active panes on the local tmux socket. Rejects on probe failure (never fakes `[]`). */
   listPanes(): Promise<LocalPaneDescriptor[]>
   observePane(pane: LocalPaneDescriptor): Promise<PaneObservation>
-  /** Known terminal node ids in the workspace so missing panes stay represented honestly. */
+  beginPass?(): void
+  endPass?(): void
   knownNodeIds?(): Iterable<string>
   onPatch?(patch: CanonicalNodeStatePatch): void
+  /** Invoked after each successful refresh pass with all tracked node states. */
+  onSweep?(states: readonly CanonicalNodeState[]): void
   now?(): number
   sweepMs?: number
   hookWakeMs?: number
@@ -84,97 +85,67 @@ export interface CanonicalNodeStateService {
   observeTranscriptBinding(agentId: string, nodeId: string, sessionId: string, transcriptPath: string): void
   markSeen(nodeId: string, turnId?: string): CanonicalNodeState | undefined
   pinUnread(nodeId: string, turnId?: string): CanonicalNodeState | undefined
-  setUrgent(nodeId: string, urgent: boolean): CanonicalNodeState | undefined
   recordUserInput(nodeId: string): void
   recordProgrammaticSend(nodeId: string): void
-  recordHibernated(nodeId: string, sessionId: string | undefined): void
+  removeNodes(nodeIds: readonly string[]): void
   clearPendingApproval(nodeId: string, pendingId: string): void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+const finiteNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 function validLoadedState(raw: unknown, fallbackId: string, now: number): CanonicalNodeState | null {
-  if (!isRecord(raw)) return null
-  const nodeId = typeof raw.nodeId === 'string' && raw.nodeId ? raw.nodeId : fallbackId
-  if (!isRecord(raw.process) || !isRecord(raw.turn) || !isRecord(raw.attention)) return null
-  const processStatus = raw.process.status
-  if (
-    processStatus !== 'none' &&
-    processStatus !== 'shell' &&
-    processStatus !== 'running' &&
-    processStatus !== 'exited' &&
-    processStatus !== 'dead'
-  ) {
-    return null
-  }
+  if (!isRecord(raw) || !isRecord(raw.process) || !isRecord(raw.turn) || !isRecord(raw.attention)) return null
+  const rawProc = raw.process.status
+  const status = rawProc === 'exited' ? 'shell' : rawProc
+  if (status !== 'none' && status !== 'shell' && status !== 'running' && status !== 'dead') return null
   const turnState = raw.turn.state
-  if (
-    turnState !== 'none' &&
-    turnState !== 'working' &&
-    turnState !== 'needs_input' &&
-    turnState !== 'ended'
-  ) {
-    return null
-  }
-  const base = createEmptyNodeState(nodeId, now)
+  if (turnState !== 'none' && turnState !== 'working' && turnState !== 'needs_input' && turnState !== 'ended') return null
+  const nodeId = typeof raw.nodeId === 'string' && raw.nodeId ? raw.nodeId : fallbackId
   const bg = isRecord(raw.background) ? raw.background : {}
   const obs = isRecord(raw.observation) ? raw.observation : {}
-  const turn = { ...base.turn, ...(raw.turn as unknown as CanonicalNodeState['turn']) }
-  // Ephemeral held approval tickets never survive a process restart without re-confirmation.
+  const turn = { ...EMPTY_TURN, ...(raw.turn as unknown as CanonicalNodeState['turn']) }
+  if (turn.initiatedBy !== 'human' && turn.initiatedBy !== 'agent') turn.initiatedBy = 'unknown'
+  // Ephemeral held approval tickets never survive a process restart.
   delete turn.pendingId
-  return {
+  return finalizeNodeState({
     nodeId,
-    rev: typeof raw.rev === 'number' && Number.isFinite(raw.rev) ? raw.rev : 0,
-    process: { ...(raw.process as unknown as CanonicalNodeState['process']) },
-    ...(isRecord(raw.session) &&
-    typeof raw.session.provider === 'string' &&
-    typeof raw.session.sessionId === 'string'
-      ? { session: { ...(raw.session as unknown as NonNullable<CanonicalNodeState['session']>) } }
-      : {}),
+    rev: finiteNum(raw.rev) ?? 0,
+    process: { ...(raw.process as unknown as CanonicalNodeState['process']), status },
+    session:
+      isRecord(raw.session) && typeof raw.session.provider === 'string' && typeof raw.session.sessionId === 'string'
+        ? { ...(raw.session as unknown as NonNullable<CanonicalNodeState['session']>) }
+        : undefined,
     turn,
     background: {
-      subagents: typeof bg.subagents === 'number' && bg.subagents > 0 ? bg.subagents : 0,
-      shells: typeof bg.shells === 'number' && bg.shells > 0 ? bg.shells : 0,
-      schedules: typeof bg.schedules === 'number' && bg.schedules > 0 ? bg.schedules : 0
+      shells: Math.max(0, finiteNum(bg.shells) ?? 0),
+      schedules: Math.max(0, finiteNum(bg.schedules) ?? 0)
     },
     attention: {
-      urgent: raw.attention.urgent === true,
-      ...(typeof raw.attention.seenTurnId === 'string' ? { seenTurnId: raw.attention.seenTurnId } : {}),
-      ...(typeof raw.attention.seenAt === 'number' ? { seenAt: raw.attention.seenAt } : {}),
-      ...(typeof raw.attention.pinnedUnreadTurnId === 'string'
-        ? { pinnedUnreadTurnId: raw.attention.pinnedUnreadTurnId }
-        : {}),
-      ...(typeof raw.attention.lastUserInputAt === 'number'
-        ? { lastUserInputAt: raw.attention.lastUserInputAt }
-        : {})
+      seenTurnId: typeof raw.attention.seenTurnId === 'string' ? raw.attention.seenTurnId : undefined,
+      seenAt: finiteNum(raw.attention.seenAt),
+      pinnedUnreadTurnId: typeof raw.attention.pinnedUnreadTurnId === 'string' ? raw.attention.pinnedUnreadTurnId : undefined,
+      lastUserInputAt: finiteNum(raw.attention.lastUserInputAt)
     },
     observation: {
-      status:
-        obs.status === 'ok' || obs.status === 'stale' || obs.status === 'unreadable'
-          ? obs.status
-          : 'stale',
-      observedAt: typeof obs.observedAt === 'number' ? obs.observedAt : now,
-      ...(typeof obs.detail === 'string' ? { detail: obs.detail } : {})
-    },
-    ...(typeof raw.hibernatedSessionId === 'string'
-      ? { hibernatedSessionId: raw.hibernatedSessionId }
-      : {})
-  }
+      status: obs.status === 'unreadable' ? 'unreadable' : 'ok',
+      observedAt: finiteNum(obs.observedAt) ?? now,
+      detail: typeof obs.detail === 'string' ? obs.detail : undefined
+    }
+  })
 }
 
-function lastTouchMs(state: CanonicalNodeState): number {
-  return Math.max(
-    state.process.startedAt ?? 0,
-    state.process.endedAt ?? 0,
-    state.turn.startedAt ?? 0,
-    state.turn.updatedAt ?? 0,
-    state.turn.endedAt ?? 0,
-    state.attention.seenAt ?? 0,
-    state.attention.lastUserInputAt ?? 0,
-    state.observation.observedAt
+function lastTouchMs(s: CanonicalNodeState): number {
+  const activity = Math.max(
+    finiteNum(s.process.startedAt) ?? 0,
+    finiteNum(s.process.endedAt) ?? 0,
+    finiteNum(s.turn.startedAt) ?? 0,
+    finiteNum(s.turn.updatedAt) ?? 0,
+    finiteNum(s.turn.endedAt) ?? 0,
+    finiteNum(s.attention.seenAt) ?? 0,
+    finiteNum(s.attention.lastUserInputAt) ?? 0
   )
+  return activity > 0 ? activity : finiteNum(s.observation.observedAt) ?? 0
 }
 
 function nextFallbackHookState(
@@ -184,41 +155,31 @@ function nextFallbackHookState(
   now: number
 ): FallbackHookState {
   const sessionId = event.sessionId ?? prev?.session?.sessionId ?? `${event.agentId}:${event.nodeId}`
-  const sameSession =
-    prev?.session?.provider === event.agentId && prev?.session?.sessionId === sessionId
-  const session = {
-    provider: event.agentId,
-    sessionId,
-    ...(event.sessionTitle
-      ? { title: event.sessionTitle }
-      : sameSession && prev?.session?.title
-        ? { title: prev.session.title }
-        : {})
-  }
-  const prevTurn = sameSession && prev ? prev.turn : { ...EMPTY_TURN }
+  const same = prev?.session?.provider === event.agentId && prev?.session?.sessionId === sessionId
+  const title = event.sessionTitle ?? (same ? prev?.session?.title : undefined)
+  const session = { provider: event.agentId, sessionId, ...(title ? { title } : {}) }
+  const prevTurn = same && prev ? prev.turn : { ...EMPTY_TURN }
   let turn = prevTurn
   if (event.kind === 'state' && event.state) {
     if (event.idle && prevTurn.state !== 'working') return { incarnation, session, turn: prevTurn }
     if (event.state === 'working') {
-      const id = event.newTurn || !prevTurn.id ? `${sessionId}:${now}` : prevTurn.id
       turn = {
         ...prevTurn,
-        id,
+        id: event.newTurn || !prevTurn.id ? `${sessionId}:${now}` : prevTurn.id,
         state: 'working',
         startedAt: event.newTurn || !prevTurn.startedAt ? now : prevTurn.startedAt,
         updatedAt: now
       }
     } else if (event.state === 'blocked' || event.state === 'waiting') {
+      const approval = event.state === 'blocked' && event.askKind !== 'question'
       turn = {
         ...prevTurn,
         id: prevTurn.id ?? `${sessionId}:${now}`,
         state: 'needs_input',
-        inputKind: event.state === 'blocked' && event.askKind !== 'question' ? 'approval' : 'question',
+        inputKind: approval ? 'approval' : 'question',
         inputSource: event.child ? 'subagent' : 'main',
-        ...(event.pendingId && event.state === 'blocked' && event.askKind !== 'question'
-          ? { pendingId: event.pendingId }
-          : {}),
-        ...(event.lastMessage ? { reason: event.lastMessage } : {}),
+        pendingId: approval ? event.pendingId : undefined,
+        reason: event.lastMessage,
         updatedAt: now
       }
     } else if (event.state === 'done') {
@@ -229,28 +190,21 @@ function nextFallbackHookState(
         endReason: event.interrupted ? 'interrupted' : 'normal',
         updatedAt: now,
         endedAt: now,
-        ...(event.lastMessage ? { lastReplyPreview: event.lastMessage.slice(0, 240) } : {})
+        lastReplyPreview: event.lastMessage ? event.lastMessage.slice(0, 240) : undefined
       }
     }
-  } else if (event.kind === 'session') {
-    if (event.sessionSource === 'compact') {
-      turn = prevTurn
-    } else if (event.sessionPhase === 'start' && event.sessionSource === 'resume' && sameSession) {
-      turn = prevTurn
-    } else if (event.sessionPhase === 'start' && !sameSession) {
-      turn = { ...EMPTY_TURN }
-    }
+  } else if (event.kind === 'session' && event.sessionSource !== 'compact') {
+    if (event.sessionPhase === 'start' && !same) turn = { ...EMPTY_TURN }
   }
   return { incarnation, session, turn }
 }
 
-export function createCanonicalNodeStateService(
-  deps: CanonicalNodeStateServiceDeps
-): CanonicalNodeStateService {
+export function createCanonicalNodeStateService(deps: CanonicalNodeStateServiceDeps): CanonicalNodeStateService {
   const nowFn = deps.now ?? (() => Date.now())
   const sweepMs = deps.sweepMs ?? DEFAULT_SWEEP_MS
   const hookWakeMs = deps.hookWakeMs ?? HOOK_WAKE_DEBOUNCE_MS
   const persistMs = deps.persistMs ?? PERSIST_DEBOUNCE_MS
+  const bootId = randomUUID()
   const filePath = path.join(deps.dataDir, NODE_STATE_FILENAME)
   const legacyPath = path.join(deps.dataDir, 'agent-status.json')
 
@@ -270,48 +224,26 @@ export function createCanonicalNodeStateService(
     try {
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown
       if (isRecord(raw) && raw.v === CANONICAL_NODE_STATE_VERSION && isRecord(raw.nodes)) {
-        globalRev = typeof raw.rev === 'number' && Number.isFinite(raw.rev) ? raw.rev : 0
+        globalRev = finiteNum(raw.rev) ?? 0
         for (const [id, nodeRaw] of Object.entries(raw.nodes)) {
           const loaded = validLoadedState(nodeRaw, id, now)
-          if (!loaded) continue
-          if (now - lastTouchMs(loaded) > NODE_STATE_RETENTION_MS) continue
-          entries.set(id, {
-            state: loaded,
-            schedules: loaded.background.schedules,
-            claudeTranscriptHints: new Map()
-          })
+          if (!loaded || now - lastTouchMs(loaded) > NODE_STATE_RETENTION_MS) continue
+          entries.set(id, { state: loaded, schedules: loaded.background.schedules, claudeTranscriptHints: new Map() })
         }
         return
       }
     } catch { /* fresh install or corrupt v2 file; fall through to legacy seed */ }
 
-    // One-time read-only migration of human seen / input timestamps from legacy `agent-status.json`.
     try {
       const raw = JSON.parse(fs.readFileSync(legacyPath, 'utf8')) as unknown
       if (!isRecord(raw) || !isRecord(raw.nodes)) return
       for (const [id, nodeRaw] of Object.entries(raw.nodes)) {
         if (!isRecord(nodeRaw)) continue
-        const lastSeenAt =
-          typeof nodeRaw.lastSeenAt === 'number' && Number.isFinite(nodeRaw.lastSeenAt)
-            ? nodeRaw.lastSeenAt
-            : undefined
-        const lastUserInputAt =
-          typeof nodeRaw.lastUserInputAt === 'number' && Number.isFinite(nodeRaw.lastUserInputAt)
-            ? nodeRaw.lastUserInputAt
-            : undefined
-        if (lastSeenAt === undefined && lastUserInputAt === undefined) continue
-        const base = createEmptyNodeState(id, now)
-        base.attention = {
-          urgent: false,
-          ...(lastSeenAt !== undefined ? { seenAt: lastSeenAt } : {}),
-          ...(lastUserInputAt !== undefined ? { lastUserInputAt } : {})
-        }
-        entries.set(id, {
-          state: base,
-          schedules: 0,
-          claudeTranscriptHints: new Map(),
-          legacyLastSeenAt: lastSeenAt
-        })
+        const seenAt = finiteNum(nodeRaw.lastSeenAt)
+        const lastUserInputAt = finiteNum(nodeRaw.lastUserInputAt)
+        if (seenAt === undefined && lastUserInputAt === undefined) continue
+        const state = finalizeNodeState({ ...createEmptyNodeState(id, now), attention: { seenAt, lastUserInputAt } })
+        entries.set(id, { state, schedules: 0, claudeTranscriptHints: new Map(), legacyLastSeenAt: seenAt })
       }
     } catch { /* no legacy mirror present */ }
   }
@@ -319,11 +251,7 @@ export function createCanonicalNodeStateService(
   function ensureRuntime(nodeId: string): NodeRuntime {
     let rt = entries.get(nodeId)
     if (!rt) {
-      rt = {
-        state: createEmptyNodeState(nodeId, nowFn()),
-        schedules: 0,
-        claudeTranscriptHints: new Map()
-      }
+      rt = { state: createEmptyNodeState(nodeId, nowFn()), schedules: 0, claudeTranscriptHints: new Map() }
       entries.set(nodeId, rt)
     }
     return rt
@@ -331,15 +259,8 @@ export function createCanonicalNodeStateService(
 
   function buildSnapshot(): CanonicalNodeStateSnapshot {
     const nodes: Record<string, CanonicalNodeState> = {}
-    for (const [id, rt] of entries) {
-      nodes[id] = rt.state
-    }
-    return {
-      v: CANONICAL_NODE_STATE_VERSION,
-      rev: globalRev,
-      generatedAt: nowFn(),
-      nodes
-    }
+    for (const [id, rt] of entries) nodes[id] = rt.state
+    return { v: CANONICAL_NODE_STATE_VERSION, bootId, rev: globalRev, generatedAt: nowFn(), nodes }
   }
 
   function schedulePersist(): void {
@@ -356,19 +277,13 @@ export function createCanonicalNodeStateService(
     if (updated.length === 0 && removed.length === 0) return
     schedulePersist()
     try {
-      deps.onPatch?.({
-        v: CANONICAL_NODE_STATE_VERSION,
-        rev: globalRev,
-        updated,
-        removed
-      })
+      deps.onPatch?.({ v: CANONICAL_NODE_STATE_VERSION, bootId, rev: globalRev, updated, removed })
     } catch (err) {
       console.warn('[node-state] patch subscriber threw', err)
     }
   }
 
   function commitNode(rt: NodeRuntime, candidate: CanonicalNodeState): CanonicalNodeState | null {
-    // Hydrate `seenTurnId` once from legacy `lastSeenAt` so upgrading does not mark old read cards unread.
     let next = candidate
     if (
       rt.legacyLastSeenAt !== undefined &&
@@ -384,8 +299,7 @@ export function createCanonicalNodeStateService(
       rt.legacyLastSeenAt = undefined
     }
     if (canonicalStatesEqual(rt.state, next)) {
-      // Keep the latest observation heartbeat timestamp in memory without churning subscribers.
-      if (rt.state.observation.observedAt !== next.observation.observedAt) {
+      if (rt.state.process.status !== 'dead' && rt.state.observation.observedAt !== next.observation.observedAt) {
         rt.state = { ...rt.state, observation: next.observation }
       }
       return null
@@ -402,14 +316,43 @@ export function createCanonicalNodeStateService(
       rt.pendingTurnHint = undefined
     }
     return {
-      cleanExitForPrevIncarnation:
-        prevInc !== undefined && sameIncarnation(rt.cleanExitIncarnation, prevInc),
+      cleanExitForPrevIncarnation: prevInc !== undefined && sameIncarnation(rt.cleanExitIncarnation, prevInc),
       pendingTurnHint: rt.pendingTurnHint,
       inputOverlay: rt.inputOverlay,
       lastProgrammaticSendAt: rt.lastProgrammaticSendAt,
       schedules: rt.schedules,
       fallbackHookState: rt.fallbackHookState
     }
+  }
+
+  function reconcileImmediate(rt: NodeRuntime, fallbackProvider: NormalizedAgentEvent['agentId'], now: number): void {
+    const incarnation = rt.state.process.incarnation
+    if (!incarnation) return
+    const obs: PaneObservation = rt.state.session
+      ? {
+          probeStatus: 'ok',
+          pane: 'agent',
+          provider: rt.state.process.provider ?? fallbackProvider,
+          incarnation,
+          configDir: rt.state.process.configDir,
+          processStartedAt: rt.state.process.startedAt,
+          logStatus: 'ok',
+          logFingerprint: rt.lastLogFingerprint,
+          session: rt.state.session,
+          turn: rt.state.turn,
+          background: rt.state.background
+        }
+      : {
+          probeStatus: 'ok',
+          pane: 'agent',
+          provider: rt.state.process.provider ?? fallbackProvider,
+          incarnation,
+          configDir: rt.state.process.configDir,
+          processStartedAt: rt.state.process.startedAt,
+          logStatus: 'unbound'
+        }
+    const committed = commitNode(rt, reconcilePaneObservation(rt.state, obs, overlaysFor(rt, now), now))
+    if (committed) emitPatch([committed], [])
   }
 
   function scheduleWake(): void {
@@ -421,24 +364,33 @@ export function createCanonicalNodeStateService(
     wakeTimer.unref?.()
   }
 
+  function observeTranscriptBinding(agentId: string, nodeId: string, sessionId: string, transcriptPath: string): void {
+    if (!nodeId || !sessionId || !transcriptPath) return
+    const rt = ensureRuntime(nodeId)
+    if (agentId === 'codex') {
+      const changed = rt.codexBinding?.sessionId !== sessionId || rt.codexBinding?.transcriptPath !== transcriptPath
+      rt.codexBinding = { sessionId, transcriptPath }
+      if (changed) scheduleWake()
+    } else if (agentId === 'claude') {
+      rt.claudeTranscriptHints.set(sessionId, transcriptPath)
+      if (rt.claudeTranscriptHints.size > 8) {
+        const oldest = rt.claudeTranscriptHints.keys().next().value
+        if (oldest !== undefined) rt.claudeTranscriptHints.delete(oldest)
+      }
+    }
+  }
+
   async function runRefreshPass(): Promise<void> {
     const now = nowFn()
     let panes: LocalPaneDescriptor[]
     try {
       panes = await deps.listPanes()
     } catch (err) {
-      // Failed tmux probe is never evidence that panes died; mark currently tracked nodes unreadable.
       const detail = err instanceof Error ? err.message : 'tmux list-panes failed'
       const updated: CanonicalNodeState[] = []
       for (const rt of entries.values()) {
         if (rt.state.process.status !== 'running') continue
-        const next = reconcilePaneObservation(
-          rt.state,
-          { probeStatus: 'unreadable', detail },
-          overlaysFor(rt, now),
-          now
-        )
-        const committed = commitNode(rt, next)
+        const committed = commitNode(rt, reconcilePaneObservation(rt.state, { probeStatus: 'unreadable', detail }, overlaysFor(rt, now), now))
         if (committed) updated.push(committed)
       }
       emitPatch(updated, [])
@@ -446,97 +398,82 @@ export function createCanonicalNodeStateService(
     }
 
     const paneById = new Map<string, LocalPaneDescriptor>()
-    for (const pane of panes) {
-      if (!paneById.has(pane.nodeId)) paneById.set(pane.nodeId, pane)
-    }
+    for (const pane of panes) if (!paneById.has(pane.nodeId)) paneById.set(pane.nodeId, pane)
 
-    const targetIds = new Set<string>([...entries.keys(), ...paneById.keys()])
-    if (deps.knownNodeIds) {
-      for (const id of deps.knownNodeIds()) targetIds.add(id)
-    }
+    const known = deps.knownNodeIds ? new Set(deps.knownNodeIds()) : null
+    const targetIds = new Set<string>([...entries.keys(), ...paneById.keys(), ...(known ?? [])])
 
-    const observations = await Promise.all(
-      [...targetIds].map(async (nodeId): Promise<[string, PaneObservation]> => {
-        const pane = paneById.get(nodeId)
-        if (!pane) return [nodeId, { probeStatus: 'ok', pane: 'missing' }]
-        try {
-          return [nodeId, await deps.observePane(pane)]
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : 'pane observation failed'
-          return [nodeId, { probeStatus: 'unreadable', detail }]
-        }
-      })
-    )
+    deps.beginPass?.()
+    let observations: Array<[string, PaneObservation]>
+    try {
+      observations = await Promise.all(
+        [...targetIds].map(async (nodeId): Promise<[string, PaneObservation]> => {
+          const pane = paneById.get(nodeId)
+          if (!pane) return [nodeId, { probeStatus: 'ok', pane: 'missing' }]
+          try {
+            return [nodeId, await deps.observePane(pane)]
+          } catch (err) {
+            return [nodeId, { probeStatus: 'unreadable', detail: err instanceof Error ? err.message : 'pane observation failed' }]
+          }
+        })
+      )
+    } finally {
+      deps.endPass?.()
+    }
 
     const updated: CanonicalNodeState[] = []
     const removed: string[] = []
-    const known = deps.knownNodeIds ? new Set(deps.knownNodeIds()) : null
     for (const [nodeId, obs] of observations) {
-      const rt = entries.get(nodeId)
-      if (!rt && obs.probeStatus === 'ok' && (obs.pane === 'missing' || obs.pane === 'shell')) {
-        // Avoid allocating inert empty records for plain shells that have never hosted an agent.
-        continue
-      }
-      const runtime = rt ?? ensureRuntime(nodeId)
+      const existing = entries.get(nodeId)
+      if (!existing && obs.probeStatus === 'ok' && (obs.pane === 'missing' || obs.pane === 'shell')) continue
+      const rt = existing ?? ensureRuntime(nodeId)
       if (obs.probeStatus === 'ok' && obs.pane === 'agent') {
         if (obs.logStatus === 'ok') {
           if (
-            runtime.inputOverlay &&
-            runtime.inputOverlay.inputSource === 'main' &&
-            obs.logFingerprint !== runtime.inputOverlay.logFingerprint &&
-            (obs.turn.id !== runtime.inputOverlay.turnId || obs.turn.state === 'ended')
+            rt.inputOverlay?.inputSource === 'main' &&
+            obs.logFingerprint !== rt.inputOverlay.logFingerprint &&
+            (obs.turn.id !== rt.inputOverlay.turnId || obs.turn.state === 'ended')
           ) {
-            runtime.inputOverlay = undefined
+            rt.inputOverlay = undefined
           }
-          if (
-            runtime.pendingTurnHint &&
-            (obs.turn.id !== runtime.pendingTurnHint.afterTurnId || obs.turn.state === 'working')
-          ) {
-            runtime.pendingTurnHint = undefined
+          if (rt.pendingTurnHint && (obs.turn.id !== rt.pendingTurnHint.afterTurnId || obs.turn.state === 'working')) {
+            rt.pendingTurnHint = undefined
           }
-          runtime.lastLogFingerprint = obs.logFingerprint
+          rt.lastLogFingerprint = obs.logFingerprint
         }
+        if (rt.inputOverlay && !sameIncarnation(rt.inputOverlay.incarnation, obs.incarnation)) rt.inputOverlay = undefined
+        if (rt.pendingTurnHint && !sameIncarnation(rt.pendingTurnHint.incarnation, obs.incarnation)) rt.pendingTurnHint = undefined
+        if (rt.cleanExitIncarnation && !sameIncarnation(rt.cleanExitIncarnation, obs.incarnation)) rt.cleanExitIncarnation = undefined
         if (
-          runtime.inputOverlay &&
-          !sameIncarnation(runtime.inputOverlay.incarnation, obs.incarnation)
+          rt.fallbackHookState &&
+          ((rt.fallbackHookState.session && rt.fallbackHookState.session.provider !== obs.provider) ||
+            (rt.fallbackHookState.incarnation && !sameIncarnation(rt.fallbackHookState.incarnation, obs.incarnation)))
         ) {
-          runtime.inputOverlay = undefined
-        }
-        if (
-          runtime.pendingTurnHint &&
-          !sameIncarnation(runtime.pendingTurnHint.incarnation, obs.incarnation)
-        ) {
-          runtime.pendingTurnHint = undefined
-        }
-        if (
-          runtime.cleanExitIncarnation &&
-          !sameIncarnation(runtime.cleanExitIncarnation, obs.incarnation)
-        ) {
-          runtime.cleanExitIncarnation = undefined
+          rt.fallbackHookState = undefined
         }
       } else if (obs.probeStatus === 'ok') {
-        runtime.inputOverlay = undefined
-        runtime.pendingTurnHint = undefined
+        rt.inputOverlay = undefined
+        rt.pendingTurnHint = undefined
+        rt.fallbackHookState = undefined
+        if (rt.state.process.status === 'running') rt.codexBinding = undefined
       }
 
-      const next = reconcilePaneObservation(runtime.state, obs, overlaysFor(runtime, now), now)
-      const committed = commitNode(runtime, next)
+      const committed = commitNode(rt, reconcilePaneObservation(rt.state, obs, overlaysFor(rt, now), now))
       if (committed) updated.push(committed)
 
-      if (
-        !paneById.has(nodeId) &&
-        (!known || !known.has(nodeId)) &&
-        now - lastTouchMs(runtime.state) > NODE_STATE_RETENTION_MS
-      ) {
+      if (!paneById.has(nodeId) && (!known || !known.has(nodeId)) && now - lastTouchMs(rt.state) > NODE_STATE_RETENTION_MS) {
         entries.delete(nodeId)
         removed.push(nodeId)
       }
     }
 
-    if (removed.length > 0 && updated.length === 0) {
-      globalRev += 1
-    }
+    if (removed.length > 0 && updated.length === 0) globalRev += 1
     emitPatch(updated, removed)
+    try {
+      deps.onSweep?.([...entries.values()].map((rt) => rt.state))
+    } catch (err) {
+      console.warn('[node-state] sweep subscriber threw', err)
+    }
   }
 
   async function refreshNow(): Promise<void> {
@@ -574,16 +511,11 @@ export function createCanonicalNodeStateService(
         await fs.promises.mkdir(deps.dataDir, { recursive: true })
         await writeFileAtomic(filePath, payload)
       })
-      .catch((err) => {
-        console.warn('[node-state] failed to persist snapshot', err)
-      })
+      .catch((err) => console.warn('[node-state] failed to persist snapshot', err))
     await writeChain
   }
 
-  function mutateAttention(
-    nodeId: string,
-    fn: (state: CanonicalNodeState) => CanonicalNodeState
-  ): CanonicalNodeState | undefined {
+  function mutateAttention(nodeId: string, fn: (s: CanonicalNodeState) => CanonicalNodeState): CanonicalNodeState | undefined {
     if (!nodeId) return undefined
     const rt = ensureRuntime(nodeId)
     const committed = commitNode(rt, fn(rt.state))
@@ -598,239 +530,137 @@ export function createCanonicalNodeStateService(
       if (started) return
       started = true
       void refreshNow()
-      sweepTimer = setInterval(() => {
-        void refreshNow()
-      }, sweepMs)
+      sweepTimer = setInterval(() => void refreshNow(), sweepMs)
       sweepTimer.unref?.()
     },
     stop() {
       started = false
-      if (sweepTimer) {
-        clearInterval(sweepTimer)
-        sweepTimer = undefined
-      }
-      if (wakeTimer) {
-        clearTimeout(wakeTimer)
-        wakeTimer = undefined
-      }
+      if (sweepTimer) { clearInterval(sweepTimer); sweepTimer = undefined }
+      if (wakeTimer) { clearTimeout(wakeTimer); wakeTimer = undefined }
     },
     flush,
     refreshNow,
     snapshot: buildSnapshot,
     get: (nodeId) => entries.get(nodeId)?.state,
     codexBindingFor: (nodeId) => entries.get(nodeId)?.codexBinding,
-    claudeTranscriptHintFor: (nodeId, sessionId) =>
-      entries.get(nodeId)?.claudeTranscriptHints.get(sessionId),
-    observeTranscriptBinding(agentId, nodeId, sessionId, transcriptPath) {
-      if (!nodeId || !sessionId || !transcriptPath) return
-      const rt = ensureRuntime(nodeId)
-      if (agentId === 'codex') {
-        const changed =
-          rt.codexBinding?.sessionId !== sessionId ||
-          rt.codexBinding?.transcriptPath !== transcriptPath
-        rt.codexBinding = { sessionId, transcriptPath }
-        if (changed) scheduleWake()
-      } else if (agentId === 'claude') {
-        rt.claudeTranscriptHints.set(sessionId, transcriptPath)
-        if (rt.claudeTranscriptHints.size > 8) {
-          const oldest = rt.claudeTranscriptHints.keys().next().value
-          if (oldest !== undefined) rt.claudeTranscriptHints.delete(oldest)
-        }
-      }
-    },
+    claudeTranscriptHintFor: (nodeId, sessionId) => entries.get(nodeId)?.claudeTranscriptHints.get(sessionId),
+    observeTranscriptBinding,
     observeHookEvent(event, transcriptPath) {
       if (!event.nodeId) return
       const now = nowFn()
-      const rt = ensureRuntime(event.nodeId)
       if (transcriptPath && event.sessionId) {
-        if (event.agentId === 'codex') {
-          rt.codexBinding = { sessionId: event.sessionId, transcriptPath }
-        } else if (event.agentId === 'claude') {
-          rt.claudeTranscriptHints.set(event.sessionId, transcriptPath)
-        }
+        observeTranscriptBinding(event.agentId, event.nodeId, event.sessionId, transcriptPath)
       }
-
+      const rt = ensureRuntime(event.nodeId)
       if (event.kind === 'recurring') {
         rt.schedules = event.recurringEnd ? Math.max(0, rt.schedules - 1) : rt.schedules + 1
       }
-
-      const incarnation = rt.state.process.incarnation
-      const currentProvider = rt.state.process.provider
+      const { incarnation, provider: currentProvider, status } = rt.state.process
       const currentSessionId = rt.state.session?.sessionId
-
-      // Drop cross-provider or foreign nested-session hooks when a disk-backed owner is already bound.
       if (
         currentProvider &&
         DISK_BACKED_PROVIDERS.has(currentProvider) &&
-        rt.state.process.status === 'running' &&
+        status === 'running' &&
         (currentProvider !== event.agentId ||
-          (currentSessionId &&
-            event.sessionId &&
-            event.sessionId !== currentSessionId &&
-            event.kind !== 'session'))
+          (currentSessionId && event.sessionId && event.sessionId !== currentSessionId && event.kind !== 'session'))
       ) {
         return
       }
-
       if (!DISK_BACKED_PROVIDERS.has(event.agentId)) {
         rt.fallbackHookState = nextFallbackHookState(rt.fallbackHookState, event, incarnation, now)
-        const committed = commitNode(rt, {
-          ...rt.state,
-          process:
-            rt.state.process.status === 'running'
-              ? rt.state.process
-              : { status: 'running', provider: event.agentId, startedAt: now },
-          ...(rt.fallbackHookState.session ? { session: rt.fallbackHookState.session } : {}),
-          turn: rt.fallbackHookState.turn,
-          background: { ...rt.state.background, schedules: rt.schedules },
-          observation: { status: 'ok', observedAt: now }
-        })
+        const committed = commitNode(
+          rt,
+          finalizeNodeState({
+            ...rt.state,
+            process: status === 'running' ? rt.state.process : { status: 'running', provider: event.agentId, startedAt: now },
+            session: rt.fallbackHookState.session,
+            turn: rt.fallbackHookState.turn,
+            background: { ...rt.state.background, schedules: rt.schedules },
+            observation: { status: 'ok', observedAt: now }
+          })
+        )
         if (committed) emitPatch([committed], [])
         return
       }
-
-      if (incarnation && rt.state.process.status === 'running') {
+      if (incarnation && status === 'running') {
         if (event.kind === 'session' && event.sessionPhase === 'end') {
           if (event.sessionEnded === true || !currentSessionId || event.sessionId === currentSessionId) {
             rt.cleanExitIncarnation = incarnation
             rt.inputOverlay = undefined
             rt.pendingTurnHint = undefined
-            if (rt.state.process.provider === event.agentId) {
-              rt.schedules = 0
-            }
+            if (currentProvider === event.agentId) rt.schedules = 0
           }
         } else if (event.kind === 'state' && event.state) {
           if (event.newTurn && !event.child) {
-            const recentHuman =
-              rt.state.attention.lastUserInputAt !== undefined &&
-              now - rt.state.attention.lastUserInputAt <= 15_000
-            const recentAgent =
-              rt.lastProgrammaticSendAt !== undefined && now - rt.lastProgrammaticSendAt <= 15_000
-            const initiatedBy =
-              recentHuman && recentAgent
-                ? (rt.state.attention.lastUserInputAt as number) >= (rt.lastProgrammaticSendAt as number)
-                  ? 'human'
-                  : 'agent'
-                : recentHuman
-                  ? 'human'
-                  : recentAgent
-                    ? 'agent'
-                    : 'unknown'
             rt.pendingTurnHint = {
               incarnation,
               afterTurnId: rt.state.turn.id,
               at: now,
-              initiatedBy
+              initiatedBy: resolveTurnInitiator(now, rt.state.attention.lastUserInputAt, rt.lastProgrammaticSendAt)
             }
             rt.inputOverlay = undefined
-            const immediate = reconcilePaneObservation(
-              rt.state,
-              {
-                probeStatus: 'ok',
-                pane: 'agent',
-                provider: rt.state.process.provider ?? event.agentId,
-                incarnation,
-                configDir: rt.state.process.configDir,
-                processStartedAt: rt.state.process.startedAt,
-                logStatus: rt.state.session ? 'ok' : 'unbound',
-                logFingerprint: rt.lastLogFingerprint,
-                ...(rt.state.session ? { session: rt.state.session, turn: rt.state.turn } : {})
-              } as PaneObservation,
-              overlaysFor(rt, now),
-              now
-            )
-            const committed = commitNode(rt, immediate)
-            if (committed) emitPatch([committed], [])
+            reconcileImmediate(rt, event.agentId, now)
           } else if (event.state === 'blocked' || event.state === 'waiting') {
-            const isApproval = event.state === 'blocked' && event.askKind !== 'question'
+            const approval = event.state === 'blocked' && event.askKind !== 'question'
             rt.inputOverlay = {
               incarnation,
               turnId: rt.state.turn.id,
               logFingerprint: rt.lastLogFingerprint,
-              inputKind: isApproval ? 'approval' : 'question',
+              inputKind: approval ? 'approval' : 'question',
               inputSource: event.child ? 'subagent' : 'main',
-              ...(event.child ? { subagentId: event.child } : {}),
-              ...(isApproval && event.pendingId ? { pendingId: event.pendingId } : {}),
-              ...(event.lastMessage ? { reason: event.lastMessage } : {}),
+              subagentId: event.child,
+              pendingId: approval ? event.pendingId : undefined,
+              reason: event.lastMessage,
               at: now
             }
-            const immediate = reconcilePaneObservation(
-              rt.state,
-              {
-                probeStatus: 'ok',
-                pane: 'agent',
-                provider: rt.state.process.provider ?? event.agentId,
-                incarnation,
-                configDir: rt.state.process.configDir,
-                processStartedAt: rt.state.process.startedAt,
-                logStatus: rt.state.session ? 'ok' : 'unbound',
-                logFingerprint: rt.lastLogFingerprint,
-                ...(rt.state.session ? { session: rt.state.session, turn: rt.state.turn } : {})
-              } as PaneObservation,
-              overlaysFor(rt, now),
-              now
-            )
-            const committed = commitNode(rt, immediate)
-            if (committed) emitPatch([committed], [])
+            reconcileImmediate(rt, event.agentId, now)
           } else if (event.state === 'working') {
-            if (!event.child) {
-              rt.inputOverlay = undefined
-            } else if (
-              rt.inputOverlay?.inputSource === 'subagent' &&
-              rt.inputOverlay.subagentId === event.child
-            ) {
+            if (!event.child || (rt.inputOverlay?.inputSource === 'subagent' && rt.inputOverlay.subagentId === event.child)) {
               rt.inputOverlay = undefined
             }
           } else if (event.state === 'done' && !event.child) {
-            if (rt.inputOverlay?.inputSource === 'main' && event.interrupted) {
-              rt.inputOverlay = undefined
-            }
+            if (rt.inputOverlay?.inputSource === 'main') rt.inputOverlay = undefined
             rt.pendingTurnHint = undefined
           }
         }
       }
-
       scheduleWake()
     },
-    markSeen: (nodeId, turnId) => {
+    markSeen(nodeId, turnId) {
+      if (!nodeId) return undefined
       const rt = ensureRuntime(nodeId)
       rt.legacyLastSeenAt = undefined
       return mutateAttention(nodeId, (s) => applyMarkSeen(s, turnId, nowFn()))
     },
-    pinUnread: (nodeId, turnId) => {
+    pinUnread(nodeId, turnId) {
+      if (!nodeId) return undefined
       const rt = ensureRuntime(nodeId)
       rt.legacyLastSeenAt = undefined
       return mutateAttention(nodeId, (s) => applyPinUnread(s, turnId))
     },
-    setUrgent: (nodeId, urgent) => mutateAttention(nodeId, (s) => applySetUrgent(s, urgent)),
-    recordUserInput: (nodeId) => {
-      mutateAttention(nodeId, (s) => applyRecordUserInput(s, nowFn()))
-    },
+    recordUserInput: (nodeId) => void mutateAttention(nodeId, (s) => applyRecordUserInput(s, nowFn())),
     recordProgrammaticSend(nodeId) {
-      if (!nodeId) return
-      ensureRuntime(nodeId).lastProgrammaticSendAt = nowFn()
+      if (nodeId) ensureRuntime(nodeId).lastProgrammaticSendAt = nowFn()
     },
-    recordHibernated(nodeId, sessionId) {
-      if (!nodeId) return
-      const rt = ensureRuntime(nodeId)
-      const target = sessionId ?? rt.state.session?.sessionId
-      if (!target || rt.state.hibernatedSessionId === target) return
-      const committed = commitNode(rt, { ...rt.state, hibernatedSessionId: target })
-      if (committed) emitPatch([committed], [])
+    removeNodes(nodeIds) {
+      const removed: string[] = []
+      for (const id of nodeIds) {
+        if (entries.delete(id)) removed.push(id)
+      }
+      if (removed.length > 0) {
+        globalRev += 1
+        emitPatch([], removed)
+      }
     },
     clearPendingApproval(nodeId, pendingId) {
       const rt = entries.get(nodeId)
       if (!rt) return
-      if (rt.inputOverlay?.pendingId === pendingId) {
-        rt.inputOverlay = undefined
-      }
+      if (rt.inputOverlay?.pendingId === pendingId) rt.inputOverlay = undefined
       if (rt.state.turn.pendingId === pendingId) {
-        const nextTurn = { ...rt.state.turn }
-        delete nextTurn.pendingId
-        const committed = commitNode(rt, {
-          ...rt.state,
-          turn: { ...nextTurn, state: 'working', updatedAt: nowFn() }
-        })
+        const committed = commitNode(
+          rt,
+          finalizeNodeState({ ...rt.state, turn: { ...rt.state.turn, pendingId: undefined, state: 'working', updatedAt: nowFn() } })
+        )
         if (committed) emitPatch([committed], [])
       }
       scheduleWake()

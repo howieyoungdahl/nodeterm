@@ -142,8 +142,6 @@ export const IPC = {
   nodeStateMarkSeen: 'node-state:mark-seen',
   /** Renderer -> server: explicitly pin a node's turn unread until acknowledged again. */
   nodeStatePinUnread: 'node-state:pin-unread',
-  /** Renderer -> server: toggle manual urgent bit in canonical attention state. */
-  nodeStateSetUrgent: 'node-state:set-urgent',
   /** Renderer → main/server: prove whether the tmux/session-host backend behind each of these node
    *  ids is still there. Payload: `string[]` of node ids; resolves `Record<string, PaneEvidence>`.
    *  The ONLY input to the `failed` status (shared/node-status.ts) — a shell with no prober answers

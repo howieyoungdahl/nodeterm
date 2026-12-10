@@ -3,9 +3,9 @@ import {
   applyMarkSeen,
   applyPinUnread,
   applyRecordUserInput,
-  applySetUrgent,
   canonicalStatesEqual,
   createEmptyNodeState,
+  deriveCanonicalLifecycle,
   deriveCanonicalNodeStatus,
   isCanonicalNodeUnread,
   reconcilePaneObservation,
@@ -269,7 +269,9 @@ describe('canonical-node-state lifecycle matrix', () => {
       background: { shells: 1 }
     }
     const runningBg = reconcilePaneObservation(createEmptyNodeState('n1', T0), agyObs, {}, T_END + 30_000)
-    expect(deriveCanonicalNodeStatus(runningBg, T_END + 30_000).kind).toBe('working')
+    expect(runningBg.lifecycle).toBe('waiting')
+    expect(deriveCanonicalNodeStatus(runningBg, T_END + 30_000).kind).toBe('waiting')
+    expect(deriveCanonicalNodeStatus(runningBg, T_END + 30_000).reason).toBe('background command')
     expect(isCanonicalNodeUnread(runningBg)).toBe(false)
 
     const doneBg = reconcilePaneObservation(
@@ -278,6 +280,7 @@ describe('canonical-node-state lifecycle matrix', () => {
       {},
       T_END + 60_000
     )
+    expect(doneBg.lifecycle).toBe('done')
     expect(deriveCanonicalNodeStatus(doneBg, T_END + 60_000).kind).toBe('completed')
     expect(isCanonicalNodeUnread(doneBg)).toBe(true)
   })
@@ -349,12 +352,11 @@ describe('canonical-node-state lifecycle matrix', () => {
     s = applyMarkSeen(s, 'sid-1:u1', T_END + 2_000)
     expect(isCanonicalNodeUnread(s)).toBe(false)
 
-    // New turn automatically becomes unread.
+    // New turn automatically becomes unread and derives `done` lifecycle.
     s = reconcilePaneObservation(s, endedClaudeObs(INC_1, 'sid-1', 'u2'), {}, T_END + 60_000)
     expect(isCanonicalNodeUnread(s)).toBe(true)
-
-    const urgent = applySetUrgent(s, true)
-    expect(canonicalStatesEqual(s, urgent)).toBe(false)
-    expect(urgent.attention.urgent).toBe(true)
+    expect(s.unread).toBe(true)
+    expect(deriveCanonicalLifecycle(s)).toBe('done')
+    expect(canonicalStatesEqual(s, { ...s, rev: s.rev + 99 })).toBe(true)
   })
 })

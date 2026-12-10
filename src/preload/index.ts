@@ -774,9 +774,6 @@ const api: NodeTerminalApi = {
   nodeStatePinUnread: (nodeId, turnId) => {
     void ipcRenderer.invoke(IPC.nodeStatePinUnread, { nodeId, turnId })
   },
-  nodeStateSetUrgent: (nodeId, urgent) => {
-    void ipcRenderer.invoke(IPC.nodeStateSetUrgent, { nodeId, urgent })
-  },
   nodePaneEvidence: (nodeIds: string[]) => ipcRenderer.invoke(IPC.nodeStatusPanes, nodeIds),
   canvasLayout: {
     plan: (request: unknown) => ipcRenderer.invoke(IPC.canvasLayoutPlan, request),

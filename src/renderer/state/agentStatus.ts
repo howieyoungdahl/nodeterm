@@ -10,7 +10,7 @@ import {
   applyMarkSeen,
   applyPinUnread,
   applyRecordUserInput,
-  hasAutoWakingBackgroundWork,
+  hasBackgroundShells,
   isCanonicalNodeUnread,
   type CanonicalNodeState,
   type CanonicalNodeStatePatch,
@@ -262,6 +262,8 @@ export interface AgentStatusStore {
   canonicalById: Record<string, CanonicalNodeState>
   /** True once the host has served a canonical v2 snapshot; suppresses legacy browser hook reduction. */
   canonicalAuthoritative: boolean
+  /** Server instance boot id matching `canonicalRev`; resets watermark across server restarts. */
+  canonicalBootId: string | null
   /** Highest canonical revision applied to this store. */
   canonicalRev: number
   /** When each node was last read or acknowledged locally or in the mirror (ms epoch). */
@@ -515,18 +517,17 @@ export function createAgentStatusSession(
       canonical.process.provider === 'antigravity' ||
       canonical.session?.provider === 'antigravity'
     const agyRunning = canonical.process.provider === 'antigravity' && canonical.process.status === 'running'
-    const activeBg = hasAutoWakingBackgroundWork(canonical)
+    const activeBg = hasBackgroundShells(canonical)
     let state: AgentState | undefined
-    if (canonical.turn.state === 'working' || activeBg) state = 'working'
+    if (canonical.turn.state === 'working') state = 'working'
     else if (canonical.turn.state === 'needs_input') {
       state = canonical.turn.inputKind === 'approval' ? 'blocked' : 'waiting'
+    } else if (activeBg) {
+      state = 'waiting'
     } else if (canonical.turn.state === 'ended') {
       state = 'done'
     }
-    const stopped =
-      canonical.process.status === 'dead' ||
-      canonical.process.status === 'shell' ||
-      canonical.process.status === 'exited'
+    const stopped = canonical.process.status === 'dead' || canonical.process.status === 'shell'
     const stateAt =
       canonical.turn.updatedAt ??
       canonical.turn.endedAt ??
@@ -544,9 +545,9 @@ export function createAgentStatusSession(
       : undefined
     const agyTurn: AntigravityTurn | undefined = !agyRunning
       ? undefined
-      : canonical.turn.state === 'working' || activeBg
+      : canonical.turn.state === 'working'
         ? 'working'
-        : canonical.turn.state === 'needs_input'
+        : canonical.turn.state === 'needs_input' || activeBg
           ? 'waiting'
           : canonical.turn.state === 'ended'
             ? canonical.turn.endReason === 'limit'
@@ -595,10 +596,6 @@ export function createAgentStatusSession(
               : {})
           }
         : undefined,
-      hibernated:
-        canonical.hibernatedSessionId !== undefined && canonical.process.status !== 'running'
-          ? true
-          : undefined,
       loop: prev?.loop
     }
   }
@@ -607,6 +604,7 @@ export function createAgentStatusSession(
     byId: load(),
     canonicalById: {},
     canonicalAuthoritative: false,
+    canonicalBootId: null,
     canonicalRev: 0,
     lastSeenById: {},
     lastUserInputById: {},
@@ -614,7 +612,8 @@ export function createAgentStatusSession(
 
     applyCanonicalSnapshot: (snapshot) =>
       set((s) => {
-        if (s.canonicalAuthoritative && snapshot.rev < s.canonicalRev) return s
+        const sameBoot = typeof snapshot.bootId === 'string' && snapshot.bootId === s.canonicalBootId
+        if (s.canonicalAuthoritative && sameBoot && snapshot.rev < s.canonicalRev) return s
         const canonicalById: Record<string, CanonicalNodeState> = {}
         const byId: Record<string, AgentNodeStatus> = {}
         const lastSeenById: Record<string, number> = {}
@@ -631,6 +630,7 @@ export function createAgentStatusSession(
           byId,
           canonicalById,
           canonicalAuthoritative: true,
+          canonicalBootId: snapshot.bootId,
           canonicalRev: snapshot.rev,
           lastSeenById,
           lastUserInputById
@@ -639,9 +639,11 @@ export function createAgentStatusSession(
 
     applyCanonicalPatch: (patch) =>
       set((s) => {
-        if (s.canonicalAuthoritative && patch.rev <= s.canonicalRev) return s
+        if (!s.canonicalAuthoritative) return s
+        if (s.canonicalBootId && patch.bootId !== s.canonicalBootId) return s
+        if (patch.rev <= s.canonicalRev) return s
         if (patch.updated.length === 0 && patch.removed.length === 0) {
-          return { canonicalRev: Math.max(s.canonicalRev, patch.rev) }
+          return { canonicalRev: patch.rev }
         }
         const canonicalById = { ...s.canonicalById }
         const byId = { ...s.byId }
@@ -667,7 +669,7 @@ export function createAgentStatusSession(
         return {
           byId,
           canonicalById,
-          canonicalRev: Math.max(s.canonicalRev, patch.rev),
+          canonicalRev: patch.rev,
           lastSeenById,
           lastUserInputById
         }

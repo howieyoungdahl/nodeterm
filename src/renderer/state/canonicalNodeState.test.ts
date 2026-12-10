@@ -3,13 +3,14 @@ import { createAgentStatusSession } from './agentStatus'
 import { statusViewFor } from '../lib/nodeStatusView'
 import { isNodeUnread } from '../lib/unseenStatus'
 import type { CanonicalNodeState } from '@shared/canonical-node-state'
+import { finalizeNodeState } from '@shared/canonical-node-state'
 import { stabilizeLaneColumns, type LaneColumnId } from '../lib/laneBoardColumns'
 
 const T_END = 1_796_852_358_733
 const T_RESUME = 1_796_861_096_910
 
 function sampleEnded(seenTurnId?: string): CanonicalNodeState {
-  return {
+  return finalizeNodeState({
     nodeId: 'term-1',
     rev: 4,
     process: {
@@ -37,13 +38,10 @@ function sampleEnded(seenTurnId?: string): CanonicalNodeState {
       initiatedBy: 'human',
       lastReplyPreview: "Yes, it's good: warm, specific and short."
     },
-    background: { subagents: 0, shells: 0, schedules: 0 },
-    attention: {
-      urgent: false,
-      ...(seenTurnId ? { seenTurnId, seenAt: T_END + 5_000 } : {})
-    },
+    background: { shells: 0, schedules: 0 },
+    attention: seenTurnId ? { seenTurnId, seenAt: T_END + 5_000 } : {},
     observation: { status: 'ok', observedAt: T_RESUME }
-  }
+  })
 }
 
 describe('renderer canonical NodeState projection', () => {
@@ -53,8 +51,13 @@ describe('renderer canonical NodeState projection', () => {
     const session = createAgentStatusSession(undefined, undefined, undefined, undefined, markTurnSeen, pinTurnUnread)
     const store = session.store
 
+    // Patches arriving before the initial snapshot are ignored.
+    store.getState().applyCanonicalPatch({ v: 2, bootId: 'boot-1', rev: 99, updated: [sampleEnded('sid-1:u585')], removed: [] })
+    expect(store.getState().canonicalAuthoritative).toBe(false)
+
     store.getState().applyCanonicalSnapshot({
       v: 2,
+      bootId: 'boot-1',
       rev: 4,
       generatedAt: T_RESUME,
       nodes: { 'term-1': sampleEnded() }
@@ -79,11 +82,14 @@ describe('renderer canonical NodeState projection', () => {
     expect(pinTurnUnread).toHaveBeenCalledWith('term-1', 'sid-1:u585')
     expect(isNodeUnread(store.getState().byId['term-1'])).toBe(true)
 
-    // Stale lower-rev patches are ignored; higher-rev patches win.
-    store.getState().applyCanonicalPatch({ v: 2, rev: 3, updated: [sampleEnded('sid-1:u585')], removed: [] })
+    // Stale lower-rev patches are ignored; higher-rev patches win; new bootId resets watermark.
+    store.getState().applyCanonicalPatch({ v: 2, bootId: 'boot-1', rev: 3, updated: [sampleEnded('sid-1:u585')], removed: [] })
     expect(isNodeUnread(store.getState().byId['term-1'])).toBe(true)
-    store.getState().applyCanonicalPatch({ v: 2, rev: 5, updated: [sampleEnded('sid-1:u585')], removed: [] })
+    store.getState().applyCanonicalPatch({ v: 2, bootId: 'boot-1', rev: 5, updated: [sampleEnded('sid-1:u585')], removed: [] })
     expect(isNodeUnread(store.getState().byId['term-1'])).toBe(false)
+    store.getState().applyCanonicalSnapshot({ v: 2, bootId: 'boot-2', rev: 1, generatedAt: T_RESUME + 10_000, nodes: { 'term-1': sampleEnded() } })
+    expect(store.getState().canonicalRev).toBe(1)
+    expect(isNodeUnread(store.getState().byId['term-1'])).toBe(true)
   })
 
   it('records the destination column title for read cards held inside Unseen replies', () => {
