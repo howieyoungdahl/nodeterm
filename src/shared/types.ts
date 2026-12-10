@@ -6,6 +6,7 @@ import type { CloneProgress } from './clone-url'
 import type { KeybindingOverrides, TerminalShortcutPolicy } from './keybindings'
 import type { AgentState, NormalizedAgentEvent } from './agents/normalize'
 import type { PaneEvidence } from './node-status'
+import type { CanonicalNodeStatePatch, CanonicalNodeStateSnapshot } from './canonical-node-state'
 import type { CanvasLayoutRules, CanvasLayoutSettings } from './canvas-layout-rules'
 import type { LayoutPlan, LayoutPlanRequest } from './canvas-layout'
 import type { AgentId, AgentPermissionMode, BuiltinAgentId, PromptInjectionMode } from './agents/config'
@@ -3304,6 +3305,17 @@ export interface NodeTerminalApi {
   /** Last-known status per node from the shell's mirror — a display seed for a fresh renderer
    *  (see `AgentStatusSnapshot`). Both shells serve it from core. */
   agentStatusSnapshot(): Promise<AgentStatusSnapshot>
+  /** Canonical v2 server-owned node state snapshot. When implemented, the browser treats server
+   *  snapshots and patches as authoritative instead of running a parallel hook reducer. */
+  nodeStateSnapshot?(): Promise<CanonicalNodeStateSnapshot>
+  /** Subscribe to monotonic canonical v2 node state patches pushed by the host. */
+  onNodeStatePatch?(listener: (patch: CanonicalNodeStatePatch) => void): () => void
+  /** Mark a node's exact turn (or latest turn) seen in canonical server attention state. */
+  nodeStateMarkSeen?(nodeId: string, turnId?: string): void
+  /** Explicitly pin a node's exact turn unread in canonical server attention state. */
+  nodeStatePinUnread?(nodeId: string, turnId?: string): void
+  /** Set manual urgency in canonical server attention state. */
+  nodeStateSetUrgent?(nodeId: string, urgent: boolean): void
   /**
    * Prove whether the terminal backend behind each node id is still there. Answers every id it was
    * given; `'unknown'` for anything it could not check, including on a shell that wired no prober.

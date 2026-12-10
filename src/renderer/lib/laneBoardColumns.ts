@@ -51,6 +51,8 @@ export interface StabilizedLaneBoard<Card extends { id: string }> {
   columns: Array<{ id: LaneColumnId; title: string; cards: Card[] }>
   nextPins: Map<string, LanePinEntry>
   heldReadIds: Set<string>
+  /** Maps a held `READ` card id to the column title it will move to on Re-sort (when leaving `Unseen replies`). */
+  heldDestinationTitleById: Map<string, string>
   needsResort: boolean
 }
 
@@ -215,7 +217,13 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
         nextPins.set(card.id, { column: column.id, index, wasUnread: unreadIds.has(card.id), urgent: isUrgent(card) })
       })
     }
-    return { columns: freshColumns, nextPins, heldReadIds: new Set(), needsResort: false }
+    return {
+      columns: freshColumns,
+      nextPins,
+      heldReadIds: new Set(),
+      heldDestinationTitleById: new Map(),
+      needsResort: false
+    }
   }
 
   const pinnedByCol = new Map<LaneColumnId, Array<{ card: Card; pinIndex: number; wasUnread: boolean }>>()
@@ -226,6 +234,7 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
   }
 
   const heldReadIds = new Set<string>()
+  const heldDestinationTitleById = new Map<string, string>()
   for (const column of freshColumns) {
     column.cards.forEach((card, naturalIndex) => {
       const pin = prevPins.get(card.id)
@@ -239,9 +248,11 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
         column.id !== 'needs-you' &&
         column.id !== 'replaced'
       ) {
-        // Left Unseen replies only because it was marked seen/read: keep it right where it was clicked.
+        // Left Unseen replies only because it was marked seen/read: keep it right where it was clicked
+        // and label its natural destination so the user always knows where Re-sort will move it.
         pinnedByCol.get('unseen-replies')!.push({ card, pinIndex: pin.index, wasUnread: true })
         heldReadIds.add(card.id)
+        heldDestinationTitleById.set(card.id, column.title)
       } else if (pin && pin.column === column.id && Boolean(pin.urgent) === urgent) {
         pinnedByCol.get(column.id)!.push({ card, pinIndex: pin.index, wasUnread: pin.wasUnread || isUnreadNow })
         if (pin.wasUnread && !isUnreadNow) heldReadIds.add(card.id)
@@ -288,7 +299,7 @@ export function stabilizeLaneColumns<Card extends { id: string }>(
     return { ...freshCol, cards: merged }
   })
 
-  return { columns, nextPins, heldReadIds, needsResort }
+  return { columns, nextPins, heldReadIds, heldDestinationTitleById, needsResort }
 }
 
 function sentence(text: string): string {

@@ -40,6 +40,10 @@ interface SessionCardProps {
   laneUnseen?: boolean
   /** True when this card was read/clicked in the current Lanes view and is held in place until Re-sort. */
   laneHeldRead?: boolean
+  /** Destination column title when a read card is temporarily held inside `Unseen replies`. */
+  laneHeldDestTitle?: string
+  /** Hide the decorative project-node color dot (used in Lanes view so alert red means status only). */
+  hideNodeDot?: boolean
   /** The lane is urgent now: marked by the person, or by the Work Board or the lane recorder. */
   laneUrgent?: boolean
   priorityNow?: number
@@ -64,7 +68,7 @@ interface SessionCardProps {
 }
 
 export const SessionCard = memo(function SessionCard({
-  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, laneUrgent = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
+  session, meta, reorderEnabled = true, linkDrag = false, onLinkDrop, laneSummary, laneModel, laneUnseen = false, laneHeldRead = false, laneHeldDestTitle, hideNodeDot = false, laneUrgent = false, priorityNow = Date.now(), labels = [], onOpen, onDragStart, onDragEnd, onDropAt, onContext,
   workspaceSessionId = 'local', parent, childIds, indented, onOpenParent, supportingSessions = [], urgentSupportingCount = 0, supportsExpanded = false, onToggleSupport
 }: SessionCardProps) {
   // THIS card's agent status, subscribed per card rather than threaded down from the board.
@@ -206,7 +210,19 @@ export const SessionCard = memo(function SessionCard({
         </div>
       ) : laneHeldRead ? (
         <div className="kanban-card__unread-group kanban-card__unread-group--read">
-          <span className="kanban-card__read-pill" title="Read — held in place until you click Re-sort">READ</span>
+          <span
+            className="kanban-card__read-pill"
+            title={
+              laneHeldDestTitle
+                ? `Read. Held here until Re-sort, then moves to ${laneHeldDestTitle}.`
+                : 'Read. Held in place until you click Re-sort.'
+            }
+          >READ</span>
+          {laneHeldDestTitle && (
+            <span className="kanban-card__read-dest" title={`Moves to ${laneHeldDestTitle} on Re-sort`}>
+              → {laneHeldDestTitle}
+            </span>
+          )}
           <button
             type="button"
             className="kanban-card__keep-unread"
@@ -226,7 +242,9 @@ export const SessionCard = memo(function SessionCard({
         <span className="kanban-card__urgent" title="Urgent: first in its column">URGENT</span>
       </div>}
       <div className="kanban-card__row">
-        <span className="kanban-card__nodedot" style={{ background: session.color }} />
+        {!hideNodeDot && (
+          <span className="kanban-card__nodedot" style={{ background: session.color }} />
+        )}
         <button type="button" className="kanban-card__title" onClick={e => {
           e.stopPropagation()
           onOpen(session.id)

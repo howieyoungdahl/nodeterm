@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { KanbanLabel, ProjectKanban } from '@shared/types'
 import { AGENT_CONFIG, BUILTIN_AGENT_IDS, type AgentId } from '@shared/agents/config'
+import { canonicalTurnClockMs, deriveCanonicalNodeStatus, isCanonicalNodeUnread } from '@shared/canonical-node-state'
 import { useViewMode } from '../../state/viewMode'
 import { useProjects } from '../../state/projects'
 import { cardLinkHref, NO_BACKGROUND, taskBoardHref, taskDisplayTitle, useExternalBoard } from '../../state/externalTaskBoard'
@@ -147,6 +148,7 @@ const NO_LABELS: KanbanLabel[] = []
 const NO_CARDS: KanbanSession[] = []
 const NO_TASKS = new Map<string, ExternalTask>()
 const NO_HELD_READ = new Set<string>()
+const NO_HELD_DEST = new Map<string, string>()
 const EMPTY_LANE_PINS: ReadonlyMap<string, LanePinEntry> = new Map()
 const LANE_SORT_LABELS: Record<LaneSortMode, string> = {
   unread: 'Unread first',
@@ -209,16 +211,46 @@ export const KanbanView = memo(function KanbanView({
   const laneStatusConfigured = useExternalBoard(s => s.project === projectId && s.laneStatusConfigured)
   const lastSeenById = useAgentStatus(s => s.lastSeenById)
   const lastUserInputById = useAgentStatus(s => s.lastUserInputById)
+  const canonicalById = useAgentStatus(s => s.canonicalById)
   const laneOrigin = useViewMode(s => s.laneOriginByProject[projectId] ?? 'all')
   const setLaneOrigin = useViewMode(s => s.setLaneOrigin)
   const laneRows = useMemo(() => {
     const map = new Map<string, NonNullable<typeof laneStatus>['rows'][number]>()
+    const now = Date.now()
     for (const row of laneStatus?.rows ?? []) {
+      const canonical = canonicalById[row.node]
+      if (canonical) {
+        const kind = deriveCanonicalNodeStatus(canonical, now).kind
+        const unseen = isCanonicalNodeUnread(canonical)
+        const clockMs = canonicalTurnClockMs(canonical)
+        const nextRow = {
+          ...row,
+          unseen,
+          unseen_pinned: canonical.attention.pinnedUnreadTurnId !== undefined &&
+            canonical.attention.pinnedUnreadTurnId === canonical.turn.id,
+          ...(clockMs !== undefined ? { turn_ended_at: new Date(clockMs).toISOString() } : {})
+        }
+        if (kind === 'working') {
+          nextRow.state = 'working'
+          nextRow.unseen = false
+        } else if (kind === 'blocked' || kind === 'waiting') {
+          nextRow.state = 'waiting'
+          nextRow.needs_person = true
+          nextRow.unseen = false
+        } else if (nextRow.state === 'working') {
+          nextRow.state = 'idle'
+          if (canonical.turn.initiatedBy === 'human' && !nextRow.reason) {
+            nextRow.reason = 'replied to a person'
+          }
+        }
+        map.set(row.node, nextRow)
+        continue
+      }
       const reconciled = effectiveLaneRow(row, lastSeenById[row.node], laneStatus?.collected_at)
       if (reconciled) map.set(row.node, reconciled)
     }
     return map
-  }, [laneStatus, lastSeenById])
+  }, [laneStatus, lastSeenById, canonicalById])
   const unreadNodeIds = useAgentStatus(useShallow((s): string[] => {
     const ids: string[] = []
     for (const session of sessions) {
@@ -273,8 +305,13 @@ export const KanbanView = memo(function KanbanView({
       return label ? [[id, label]] : []
     }) : []
   )))
-  const antigravityTurnAt = useAgentStatus(useShallow((s): Record<string, number> => Object.fromEntries(
+  const liveTurnAt = useAgentStatus(useShallow((s): Record<string, number> => Object.fromEntries(
     laneMode ? sessions.flatMap(({ id }) => {
+      const canonical = s.canonicalById[id]
+      if (canonical) {
+        const ms = canonicalTurnClockMs(canonical)
+        return ms !== undefined ? [[id, ms]] : []
+      }
       const antigravity = s.byId[id]?.antigravity
       return antigravity?.active && typeof antigravity.turnUpdatedAt === 'number'
         ? [[id, antigravity.turnUpdatedAt]]
@@ -592,7 +629,7 @@ export const KanbanView = memo(function KanbanView({
       })
       const placed = laneBoardColumns(own, laneRows, liveLanes, unreadIds, {
         sortMode: laneSortMode,
-        liveTurnAt: antigravityTurnAt,
+        liveTurnAt,
         titleOf: (card) => taskDisplayTitle(card.title, card.titleAuto, externalTasks.get(card.id)),
         isUrgent: (card) => isLaneUrgent(externalTasks.get(card.id), laneRows.get(card.id), cardMeta(board, card.id))
       })
@@ -611,6 +648,7 @@ export const KanbanView = memo(function KanbanView({
         noReason: placed.noReason,
         nextLanePins: stabilized.nextPins,
         heldReadIds: stabilized.heldReadIds,
+        heldDestinationTitleById: stabilized.heldDestinationTitleById,
         needsResort: stabilized.needsResort,
         pinScope,
         ungrouped: NO_CARDS,
@@ -623,7 +661,7 @@ export const KanbanView = memo(function KanbanView({
     }
     return { matrix: null, ungrouped: toCards(vis(unassigned(board, sessionIds))),
       byColumn: new Map(board.columns.map(c => [c.id, toCards(vis(assignedTo(board, c.id)))])) }
-  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels, laneSortMode, laneSortRev, antigravityTurnAt, externalTasks, projectId, laneStatus, laneOrigin, lastUserInputById])
+  }, [board, byId, sessionIds, reserved, activeLocalFilter, taskVisibility, categoryFilter, sortMode, priorityNow, workflowBoard, placement, workflowOptions, workflowFilter, catalog, taskMode, laneMode, laneRows, liveLanes, unreadIds, modelFilter, laneModels, laneSortMode, laneSortRev, liveTurnAt, externalTasks, projectId, laneStatus, laneOrigin, lastUserInputById])
 
   useLayoutEffect(() => {
     if (!laneMode || !columnCards.nextLanePins) return
@@ -632,6 +670,7 @@ export const KanbanView = memo(function KanbanView({
   }, [laneMode, columnCards])
 
   const heldReadIds = columnCards.heldReadIds ?? NO_HELD_READ
+  const heldDestinationTitleById = columnCards.heldDestinationTitleById ?? NO_HELD_DEST
   const laneHeldCount = heldReadIds.size
   const laneNeedsResort = Boolean(columnCards.needsResort)
 
@@ -729,11 +768,24 @@ export const KanbanView = memo(function KanbanView({
         reorderEnabled={columnMode === 'canvas'}
         linkDrag={Boolean(taskMode && linkPage && s.kind === 'terminal' && !externalTasks.has(s.id))}
         onLinkDrop={taskMode && linkPage && externalTasks.has(s.id) ? dropOnTask : undefined}
-        laneSummary={!laneMode ? undefined : laneRows.has(s.id) ? laneCardSummary(laneRows.get(s.id))
-          : Object.hasOwn(liveLanes, s.id) ? LIVE_LANE_SUMMARY : undefined}
+        laneSummary={!laneMode
+          ? undefined
+          : ((columnId === 'unseen-replies' || columnId === 'your-turn') && canonicalById[s.id]?.turn.lastReplyPreview)
+            ? canonicalById[s.id].turn.lastReplyPreview
+            : laneRows.has(s.id)
+              ? laneCardSummary(laneRows.get(s.id))
+              : canonicalById[s.id]?.turn.lastReplyPreview
+                ? canonicalById[s.id].turn.lastReplyPreview
+                : Object.hasOwn(liveLanes, s.id)
+                  ? LIVE_LANE_SUMMARY
+                  : undefined}
         laneModel={laneModels.labels.get(s.id)}
-        laneUnseen={isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
+        laneUnseen={canonicalById[s.id]
+          ? isCanonicalNodeUnread(canonicalById[s.id])
+          : isLaneRowUnseen(laneRows.get(s.id), lastSeenById[s.id], laneStatus?.collected_at)}
         laneHeldRead={laneMode && heldReadIds.has(s.id)}
+        laneHeldDestTitle={laneMode ? heldDestinationTitleById.get(s.id) : undefined}
+        hideNodeDot={laneMode}
         laneUrgent={laneMode && isLaneUrgent(externalTasks.get(s.id), laneRows.get(s.id), metaOf(s.id))}
         priorityNow={priorityNow}
         meta={metaOf(s.id)}

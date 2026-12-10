@@ -16,6 +16,8 @@ import {
   type OpsUpdateInput,
   type OpsUpdateResult
 } from './node-ops'
+import type { CanonicalNodeState, CanonicalNodeStateSnapshot } from '../shared/canonical-node-state'
+import { isSafeNodeId } from '../shared/safe-id'
 import { opsBearerMatches } from './ops-token'
 import type { SpawnHandlerSnapshot } from './spawn-handler-state'
 import { organizationId, organizationKey, parseOrganizationMetadata, parseOrganizationPolicy } from '../shared/kanban-organization'
@@ -63,6 +65,8 @@ export interface OpsApiDeps {
   /** A separate principal authenticates versioned conversation routes. No management-token fallback. */
   conversations?: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>
   nodes(): Promise<OpsNodeInventoryItem[]>
+  nodeStates?(): CanonicalNodeStateSnapshot | Promise<CanonicalNodeStateSnapshot>
+  nodeState?(nodeId: string): CanonicalNodeState | undefined | Promise<CanonicalNodeState | undefined>
   sweep(dryRun: boolean, force: boolean): Promise<OpsSweepResult>
   remove(nodeId: string, force: boolean): Promise<OpsRemoveResult>
   /** The sweep's mirror image: card a live `nt-<id>` session that no project still lists. */
@@ -189,6 +193,22 @@ export function createOpsApiHandler(
 
       if (pathname === '/opsapi/boards' && method === 'GET') {
         sendJson(res, deps.boards ? 200 : 501, deps.boards ? await deps.boards() : { error: 'unsupported' })
+        return
+      }
+      if (pathname === '/opsapi/v2/node-states') {
+        if (method !== 'GET') { sendJson(res, 405, { error: 'method_not_allowed' }); return }
+        sendJson(res, deps.nodeStates ? 200 : 501, deps.nodeStates ? await deps.nodeStates() : { error: 'unsupported' })
+        return
+      }
+      const nodeStateMatch = /^\/opsapi\/v2\/node-states\/([^/]+)$/.exec(pathname)
+      if (nodeStateMatch) {
+        if (method !== 'GET') { sendJson(res, 405, { error: 'method_not_allowed' }); return }
+        let id: string
+        try { id = decodeURIComponent(nodeStateMatch[1]) } catch { sendJson(res, 400, { error: 'invalid_node_id' }); return }
+        if (!isSafeNodeId(id)) { sendJson(res, 400, { error: 'invalid_node_id' }); return }
+        if (!deps.nodeState) { sendJson(res, 501, { error: 'unsupported' }); return }
+        const state = await deps.nodeState(id)
+        sendJson(res, state ? 200 : 404, state ?? { error: 'not_found' })
         return
       }
       const creationMatch = /^\/opsapi\/creation-receipts\/([^/]+)$/.exec(pathname)

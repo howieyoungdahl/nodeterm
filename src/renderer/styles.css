@@ -9681,6 +9681,15 @@ button.group-node__setup:disabled {
   line-height: 1.3;
   flex: 0 0 auto;
 }
+.kanban-card__read-dest {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .kanban-card__urgent,
 .attention-rail__urgent {
   display: inline-flex;

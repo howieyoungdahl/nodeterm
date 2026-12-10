@@ -4548,6 +4548,33 @@ export class PtyManager {
    * evidence of absence: answering `[]` for it told every reader Antigravity had left its panes,
    * and they fell back to the hook session the pane ran before `agy` (W-1650: an `agy` card read
    * "Opus 5.5"). Callers keep their last observation on a rejection. */
+  /** Snapshot the active pane of the active window for every `nt-` tmux session on our socket.
+   *  Rejects when tmux itself errors/times out so callers keep last-known state instead of marking
+   *  live sessions dead. */
+  async listLocalActivePanes(): Promise<Array<{ nodeId: string; dead: boolean; panePid: number; command: string }>> {
+    if (!this.tmuxPath) return []
+    const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'
+    let stdout: string
+    try {
+      ;({ stdout } = await runAsync(this.tmuxPath, ['-L', TMUX_SOCKET, 'list-panes', '-a', '-F', format],
+        { timeout: PROBE_TIMEOUT_MS }))
+    } catch (err) {
+      const stderr = String((err as { stderr?: unknown })?.stderr ?? '')
+      if (/no server running|error connecting to/i.test(stderr)) return []
+      throw err
+    }
+    return stdout.split('\n').flatMap((line) => {
+      const [session, windowActive, paneActive, dead, command, pid] = line.trim().split('|')
+      if (!isSessionName(session) || windowActive !== '1' || paneActive !== '1') return []
+      return [{
+        nodeId: session.slice(3),
+        dead: dead !== '0',
+        panePid: Number(pid),
+        command: command ?? ''
+      }]
+    })
+  }
+
   async listAntigravityPanes(): Promise<AntigravityPane[]> {
     if (!this.tmuxPath) return []
     const format = '#{session_name}|#{window_active}|#{pane_active}|#{pane_dead}|#{pane_current_command}|#{pane_pid}'

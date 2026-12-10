@@ -16,6 +16,7 @@ import {
   type NodeStatusRollUp,
   type NodeStatusView
 } from '@shared/node-status'
+import { deriveCanonicalNodeStatus } from '@shared/canonical-node-state'
 import type { AgentNodeStatus } from '../state/agentStatus'
 
 /**
@@ -30,6 +31,9 @@ export function statusViewFor(
   now: number,
   staleMs: number = NODE_STATUS_STALE_MS
 ): NodeStatusView {
+  if (status?.canonical) {
+    return deriveCanonicalNodeStatus(status.canonical, now, staleMs)
+  }
   const observed = status?.antigravity
   const superseded = observed && (status?.stateAt ?? 0) <= observed.observedAt
   if (observed?.active || superseded) {
