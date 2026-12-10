@@ -690,6 +690,10 @@ export function buildAgentApi(
   NodeTerminalApi,
   | 'onAgentStatus'
   | 'agentStatusSnapshot'
+  | 'nodeStateSnapshot'
+  | 'onNodeStatePatch'
+  | 'nodeStateMarkSeen'
+  | 'nodeStatePinUnread'
   | 'nodePaneEvidence'
   | 'canvasLayout'
   | 'onSubagentActivity'
@@ -703,6 +707,15 @@ export function buildAgentApi(
     onAgentStatus: (listener) => client.subscribe(IPC.agentStatus, listener as Listener),
     agentStatusSnapshot: () =>
       client.request(IPC.agentStatusSnapshot) as Promise<AgentStatusSnapshot>,
+    nodeStateSnapshot: () =>
+      client.request(IPC.nodeStateSnapshot) as Promise<import('@shared/canonical-node-state').CanonicalNodeStateSnapshot>,
+    onNodeStatePatch: (listener) => client.subscribe(IPC.nodeStatePatch, listener as Listener),
+    nodeStateMarkSeen: (nodeId, turnId) => {
+      void client.request(IPC.nodeStateMarkSeen, { nodeId, turnId })
+    },
+    nodeStatePinUnread: (nodeId, turnId) => {
+      void client.request(IPC.nodeStatePinUnread, { nodeId, turnId })
+    },
     // REAL over the bridge, not a stub: this is the only input to the `failed` badge, and a stub
     // would answer nothing forever — leaving every browser-side status stuck on a stale `working`
     // that reads as healthy. The Server Edition runs ON the host whose panes these are, and a

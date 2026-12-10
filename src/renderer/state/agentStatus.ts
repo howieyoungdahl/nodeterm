@@ -6,6 +6,16 @@ import type { AgentId } from '@shared/agents/config'
 import type { AgentState } from '@shared/agents/normalize'
 import { FAILABLE_STATES } from '@shared/node-status'
 import type { NodeFailureFact, PaneEvidence } from '@shared/node-status'
+import {
+  applyMarkSeen,
+  applyPinUnread,
+  applyRecordUserInput,
+  hasBackgroundShells,
+  isCanonicalNodeUnread,
+  type CanonicalNodeState,
+  type CanonicalNodeStatePatch,
+  type CanonicalNodeStateSnapshot
+} from '@shared/canonical-node-state'
 import type { AgentStatusSnapshot, AntigravityPane, AntigravityTurn, NodeTerminalApi, ObservedClaudeAccount } from '@shared/types'
 
 /**
@@ -230,6 +240,8 @@ export interface AgentNodeStatus {
     /** Per-iteration summaries (in-session /loop). */
     items: string[]
   }
+  /** Authoritative v2 server-owned node state when connected to a supporting host. */
+  canonical?: CanonicalNodeState
 }
 
 /**
@@ -246,12 +258,22 @@ export interface StateEvidence {
 
 export interface AgentStatusStore {
   byId: Record<string, AgentNodeStatus>
+  /** Authoritative canonical v2 states keyed by nodeId (never persisted to localStorage). */
+  canonicalById: Record<string, CanonicalNodeState>
+  /** True once the host has served a canonical v2 snapshot; suppresses legacy browser hook reduction. */
+  canonicalAuthoritative: boolean
+  /** Server instance boot id matching `canonicalRev`; resets watermark across server restarts. */
+  canonicalBootId: string | null
+  /** Highest canonical revision applied to this store. */
+  canonicalRev: number
   /** When each node was last read or acknowledged locally or in the mirror (ms epoch). */
   lastSeenById: Record<string, number>
   /** Last time the user typed genuine keyboard input into each node (ms epoch, mirror-persisted). */
   lastUserInputById: Record<string, number>
   /** The terminal node the user is currently focused in (for unread decisions). */
   activeId: string | null
+  applyCanonicalSnapshot(snapshot: CanonicalNodeStateSnapshot): void
+  applyCanonicalPatch(patch: CanonicalNodeStatePatch): void
   setActive(id: string, active: boolean): void
   /** `newTurn` marks a genuine UserPromptSubmit — the only working that may follow a fresh done.
    *  `pendingId` (deterministic approvals) is retained only while `state === 'blocked'`; any other
@@ -395,7 +417,9 @@ export function createAgentStatusSession(
   persistKey?: string,
   ackDone?: (nodeId: string) => void,
   markNodeUnread?: (nodeId: string) => void,
-  recordNodeUserInput?: (nodeId: string) => void
+  recordNodeUserInput?: (nodeId: string) => void,
+  markTurnSeen?: (nodeId: string, turnId?: string) => void,
+  pinTurnUnread?: (nodeId: string, turnId?: string) => void
 ): AgentStatusSession {
   if (persistKey === KEY) migrateLegacyKey()
 
@@ -485,11 +509,171 @@ export function createAgentStatusSession(
     }
   }
 
+  function projectCanonical(
+    canonical: CanonicalNodeState,
+    prev: AgentNodeStatus | undefined
+  ): AgentNodeStatus {
+    const isAgy =
+      canonical.process.provider === 'antigravity' ||
+      canonical.session?.provider === 'antigravity'
+    const agyRunning = canonical.process.provider === 'antigravity' && canonical.process.status === 'running'
+    const activeBg = hasBackgroundShells(canonical)
+    let state: AgentState | undefined
+    if (canonical.turn.state === 'working') state = 'working'
+    else if (canonical.turn.state === 'needs_input') {
+      state = canonical.turn.inputKind === 'approval' ? 'blocked' : 'waiting'
+    } else if (activeBg) {
+      state = 'waiting'
+    } else if (canonical.turn.state === 'ended') {
+      state = 'done'
+    }
+    const stopped = canonical.process.status === 'dead' || canonical.process.status === 'shell'
+    const stateAt =
+      canonical.turn.updatedAt ??
+      canonical.turn.endedAt ??
+      canonical.turn.startedAt ??
+      canonical.process.endedAt ??
+      canonical.process.startedAt ??
+      canonical.observation.observedAt
+    const lastEventAt =
+      canonical.turn.endedAt ??
+      canonical.turn.updatedAt ??
+      canonical.turn.startedAt ??
+      canonical.process.startedAt
+    const nonAgyProvider = !isAgy
+      ? ((canonical.session?.provider ?? canonical.process.provider) as AgentId | undefined)
+      : undefined
+    const agyTurn: AntigravityTurn | undefined = !agyRunning
+      ? undefined
+      : canonical.turn.state === 'working'
+        ? 'working'
+        : canonical.turn.state === 'needs_input' || activeBg
+          ? 'waiting'
+          : canonical.turn.state === 'ended'
+            ? canonical.turn.endReason === 'limit'
+              ? 'limit'
+              : 'idle'
+            : undefined
+    const sessionId = !isAgy ? canonical.session?.sessionId : undefined
+    const session = canonical.session?.title
+      ? normalizeSessionLabel(canonical.session.title)
+      : sessionId && prev?.sessionId === sessionId
+        ? prev.session
+        : undefined
+    return {
+      canonical,
+      state,
+      idleSince:
+        canonical.turn.state === 'none' && canonical.process.status === 'running'
+          ? canonical.process.startedAt
+          : undefined,
+      endedAt:
+        stopped && canonical.session
+          ? canonical.process.endedAt ?? canonical.turn.endedAt
+          : undefined,
+      stateAt,
+      lastEventAt,
+      pendingId: canonical.turn.state === 'needs_input' ? canonical.turn.pendingId : undefined,
+      reason: canonical.turn.reason,
+      askKind: canonical.turn.state === 'needs_input' ? canonical.turn.inputKind : undefined,
+      unread: isCanonicalNodeUnread(canonical),
+      agentId: nonAgyProvider,
+      sessionId,
+      session,
+      account: canonical.session?.provider === 'claude' ? canonical.session.account : undefined,
+      antigravity: agyRunning
+        ? {
+            active: true,
+            observedAt: canonical.observation.observedAt,
+            ...(agyTurn ? { turn: agyTurn } : {}),
+            ...(canonical.turn.endedAt !== undefined || canonical.turn.updatedAt !== undefined
+              ? { turnUpdatedAt: canonical.turn.endedAt ?? canonical.turn.updatedAt }
+              : {}),
+            ...(canonical.session?.model ? { model: canonical.session.model } : {}),
+            ...(canonical.session?.modelLabel ? { modelLabel: canonical.session.modelLabel } : {}),
+            ...(canonical.session?.sessionId
+              ? { usageKey: `antigravity:${canonical.session.sessionId}` }
+              : {})
+          }
+        : undefined,
+      loop: prev?.loop
+    }
+  }
+
   const store = create<AgentStatusStore>((set) => ({
     byId: load(),
+    canonicalById: {},
+    canonicalAuthoritative: false,
+    canonicalBootId: null,
+    canonicalRev: 0,
     lastSeenById: {},
     lastUserInputById: {},
     activeId: null,
+
+    applyCanonicalSnapshot: (snapshot) =>
+      set((s) => {
+        const sameBoot = typeof snapshot.bootId === 'string' && snapshot.bootId === s.canonicalBootId
+        if (s.canonicalAuthoritative && sameBoot && snapshot.rev < s.canonicalRev) return s
+        const canonicalById: Record<string, CanonicalNodeState> = {}
+        const byId: Record<string, AgentNodeStatus> = {}
+        const lastSeenById: Record<string, number> = {}
+        const lastUserInputById: Record<string, number> = {}
+        for (const [id, node] of Object.entries(snapshot.nodes)) {
+          canonicalById[id] = node
+          byId[id] = projectCanonical(node, s.byId[id])
+          if (node.attention.seenAt !== undefined) lastSeenById[id] = node.attention.seenAt
+          if (node.attention.lastUserInputAt !== undefined) {
+            lastUserInputById[id] = node.attention.lastUserInputAt
+          }
+        }
+        return {
+          byId,
+          canonicalById,
+          canonicalAuthoritative: true,
+          canonicalBootId: snapshot.bootId,
+          canonicalRev: snapshot.rev,
+          lastSeenById,
+          lastUserInputById
+        }
+      }),
+
+    applyCanonicalPatch: (patch) =>
+      set((s) => {
+        if (!s.canonicalAuthoritative) return s
+        if (s.canonicalBootId && patch.bootId !== s.canonicalBootId) return s
+        if (patch.rev <= s.canonicalRev) return s
+        if (patch.updated.length === 0 && patch.removed.length === 0) {
+          return { canonicalRev: patch.rev }
+        }
+        const canonicalById = { ...s.canonicalById }
+        const byId = { ...s.byId }
+        const lastSeenById = { ...s.lastSeenById }
+        const lastUserInputById = { ...s.lastUserInputById }
+        for (const node of patch.updated) {
+          canonicalById[node.nodeId] = node
+          byId[node.nodeId] = projectCanonical(node, s.byId[node.nodeId])
+          if (node.attention.seenAt !== undefined) lastSeenById[node.nodeId] = node.attention.seenAt
+          else delete lastSeenById[node.nodeId]
+          if (node.attention.lastUserInputAt !== undefined) {
+            lastUserInputById[node.nodeId] = node.attention.lastUserInputAt
+          } else {
+            delete lastUserInputById[node.nodeId]
+          }
+        }
+        for (const id of patch.removed) {
+          delete canonicalById[id]
+          delete byId[id]
+          delete lastSeenById[id]
+          delete lastUserInputById[id]
+        }
+        return {
+          byId,
+          canonicalById,
+          canonicalRev: patch.rev,
+          lastSeenById,
+          lastUserInputById
+        }
+      }),
 
     setActive: (id, active) =>
       set((s) => {
@@ -499,6 +683,7 @@ export function createAgentStatusSession(
 
     setState: (id, state, agentId, newTurn, pendingId, verified, evidence) =>
       set((s) => {
+        if (s.canonicalAuthoritative) return s
         const prev = s.byId[id] ?? EMPTY
         const now = Date.now()
         // Done-holdoff: a late working event (parallel hook curls arrive out of order, or a
@@ -720,6 +905,7 @@ export function createAgentStatusSession(
 
     sweepStaleWorking: (staleMs = STALE_WORKING_MS) =>
       set((s) => {
+        if (s.canonicalAuthoritative) return s
         const now = Date.now()
         let changed = false
         const byId = { ...s.byId }
@@ -739,6 +925,7 @@ export function createAgentStatusSession(
 
     seedFromSnapshot: (snapshot, now = Date.now()) =>
       set((s) => {
+        if (s.canonicalAuthoritative) return s
         // Built lazily and only when something actually changes: a snapshot whose every entry is
         // stale or already live must return the SAME byId, or a bootstrap seed would re-render
         // every node header for nothing (and seeding twice would never settle).
@@ -816,6 +1003,7 @@ export function createAgentStatusSession(
       }),
 
     setSessionPhase: (id, phase, agentId, opts) => {
+      if (store.getState().canonicalAuthoritative) return
       store.getState().setState(id, undefined, agentId)
       const now = Date.now()
       const reports = reportsSessionEnd(agentId)
@@ -908,6 +1096,23 @@ export function createAgentStatusSession(
 
     markUnread: (id, opts) =>
       set((s) => {
+        const prevCanonical = s.canonicalById[id]
+        if (s.canonicalAuthoritative) {
+          if (opts?.clearSeen === true) {
+            if (pinTurnUnread) pinTurnUnread(id, prevCanonical?.turn.id)
+            else markNodeUnread?.(id)
+          }
+          if (!prevCanonical) return s
+          const nextCanonical = applyPinUnread(prevCanonical, prevCanonical.turn.id)
+          if (nextCanonical === prevCanonical) return s
+          const lastSeenById = { ...s.lastSeenById }
+          delete lastSeenById[id]
+          return {
+            canonicalById: { ...s.canonicalById, [id]: nextCanonical },
+            byId: { ...s.byId, [id]: projectCanonical(nextCanonical, s.byId[id]) },
+            lastSeenById
+          }
+        }
         const prev = s.byId[id] ?? EMPTY
         const clearSeen = opts?.clearSeen === true
         if (clearSeen) markNodeUnread?.(id)
@@ -923,8 +1128,28 @@ export function createAgentStatusSession(
 
     clearUnread: (id, opts) =>
       set((s) => {
-        const prev = s.byId[id]
         const now = Date.now()
+        if (s.canonicalAuthoritative) {
+          const prevCanonical = s.canonicalById[id]
+          if (!opts?.external) {
+            if (markTurnSeen) markTurnSeen(id, prevCanonical?.turn.id)
+            else ackDone?.(id)
+          }
+          const nextSeenAt = Math.max(s.lastSeenById[id] ?? 0, now)
+          if (!prevCanonical) {
+            return s.lastSeenById[id] === nextSeenAt
+              ? s
+              : { lastSeenById: { ...s.lastSeenById, [id]: nextSeenAt } }
+          }
+          const nextCanonical = applyMarkSeen(prevCanonical, prevCanonical.turn.id, now)
+          if (nextCanonical === prevCanonical && s.lastSeenById[id] === nextSeenAt) return s
+          return {
+            canonicalById: { ...s.canonicalById, [id]: nextCanonical },
+            byId: { ...s.byId, [id]: projectCanonical(nextCanonical, s.byId[id]) },
+            lastSeenById: { ...s.lastSeenById, [id]: nextSeenAt }
+          }
+        }
+        const prev = s.byId[id]
         // Cross-surface ACK: reading a session marks its finish read everywhere and records
         // `lastSeenAt` in the mirror even for non-hook nodes that have no `byId` entry yet.
         // SUPPRESSED for an `external` clear so host->renderer->ackDone cannot loop.
@@ -949,6 +1174,15 @@ export function createAgentStatusSession(
         // Throttle to at most once every 5s per node so rapid typing never spams IPC or re-renders.
         if (prev !== undefined && now - prev < 5_000) return s
         recordNodeUserInput?.(id)
+        const prevCanonical = s.canonicalAuthoritative ? s.canonicalById[id] : undefined
+        if (prevCanonical) {
+          const nextCanonical = applyRecordUserInput(prevCanonical, now)
+          return {
+            canonicalById: { ...s.canonicalById, [id]: nextCanonical },
+            byId: { ...s.byId, [id]: projectCanonical(nextCanonical, s.byId[id]) },
+            lastUserInputById: { ...s.lastUserInputById, [id]: now }
+          }
+        }
         return { lastUserInputById: { ...s.lastUserInputById, [id]: now } }
       }),
 
@@ -1060,7 +1294,9 @@ export function agentStatusForApi(api: NodeTerminalApi): AgentStatusSession {
     undefined,
     api ? (id) => api.ackDone(id) : undefined,
     api ? (id) => api.markNodeUnread?.(id) : undefined,
-    api ? (id) => api.recordNodeUserInput?.(id) : undefined
+    api ? (id) => api.recordNodeUserInput?.(id) : undefined,
+    api?.nodeStateMarkSeen ? (id, turnId) => api.nodeStateMarkSeen?.(id, turnId) : undefined,
+    api?.nodeStatePinUnread ? (id, turnId) => api.nodeStatePinUnread?.(id, turnId) : undefined
   )
   if (api) instanceByApi.set(api, session)
   return session
@@ -1087,6 +1323,18 @@ const defaultAgentStatus = createAgentStatusSession(
   },
   (id) => {
     if (typeof window !== 'undefined') window.nodeTerminal?.recordNodeUserInput?.(id)
+  },
+  (id, turnId) => {
+    if (typeof window !== 'undefined') {
+      if (window.nodeTerminal?.nodeStateMarkSeen) window.nodeTerminal.nodeStateMarkSeen(id, turnId)
+      else window.nodeTerminal?.ackDone?.(id)
+    }
+  },
+  (id, turnId) => {
+    if (typeof window !== 'undefined') {
+      if (window.nodeTerminal?.nodeStatePinUnread) window.nodeTerminal.nodeStatePinUnread(id, turnId)
+      else window.nodeTerminal?.markNodeUnread?.(id)
+    }
   }
 )
 export { defaultAgentStatus }

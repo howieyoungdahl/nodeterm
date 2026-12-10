@@ -1,4 +1,4 @@
-import { readdir, readFile, readlink, stat } from 'node:fs/promises'
+import { open, readdir, readFile, readlink, stat } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { AntigravityPane, AntigravityTurn } from '../shared/types'
 import { geminiWindowFor } from './model-window'
@@ -159,12 +159,32 @@ export function replyCallsTool(payload: Uint8Array): boolean {
   }
 }
 
-/** Whether a turn that closed with a reply still has a command it sent to the background running:
- *  a task with no finished message while agy has a process under it. A chat it messaged is not
- *  counted: nothing bounds a wait on a peer that never replies, and WORKING must not outlive the
- *  work (the lane directory reports that wait separately). */
-function backgroundRunning(db: InstanceType<SqliteModule['DatabaseSync']>, conversation: string, commandProcess: boolean): boolean {
-  if (!commandProcess) return false
+/** User-visible reply text from a closing Antigravity planner response (field 20 -> field 1, else 8).
+ *  Field 3 holds internal reasoning/thinking and is never returned. */
+export function replyPreviewText(payload: Uint8Array, max = 240): string | undefined {
+  try {
+    const response = lengthField(payload, 20)
+    if (!response) return undefined
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    for (const target of [1, 8]) {
+      const raw = lengthField(response, target)
+      if (!raw || raw.length === 0) continue
+      try {
+        const text = decoder.decode(raw).replace(/\s+/g, ' ').trim()
+        if (text) return text.length > max ? `${text.slice(0, max - 1)}…` : text
+      } catch {
+        continue
+      }
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Count of background shell commands launched inside this conversation without a matching finish event. */
+function backgroundRunningCount(db: InstanceType<SqliteModule['DatabaseSync']>, conversation: string, commandProcess: boolean): number {
+  if (!commandProcess) return 0
   const text = (b: unknown): string => (b instanceof Uint8Array ? new TextDecoder('latin1').decode(b) : '')
   const started = new Set(db.prepare(
     `SELECT idx FROM steps WHERE step_type = ${TOOL} AND instr(step_payload, CAST(? || idx AS BLOB)) > 0`
@@ -172,7 +192,7 @@ function backgroundRunning(db: InstanceType<SqliteModule['DatabaseSync']>, conve
   for (const r of db.prepare(
     `SELECT step_payload AS p FROM steps WHERE step_type = ${SYSTEM_MESSAGE} AND instr(step_payload, CAST('Task id "' AS BLOB)) > 0`
   ).all()) for (const m of text(r.p).matchAll(TASK_DONE)) started.delete(Number(m[1]))
-  return started.size > 0
+  return started.size
 }
 
 const META_TIME_FIELDS = new Set([1, 6, 7, 8, 32])
@@ -254,6 +274,18 @@ export function antigravityModelLabel(id: string): string {
   return [family || 'Gemini', version, effort].filter(Boolean).join(' ')
 }
 
+/** Direct child PIDs of `pid` read from Linux `/proc/<pid>/task/<tid>/children`. */
+export async function readDirectChildren(pid: number): Promise<number[]> {
+  const out: number[] = []
+  try {
+    for (const task of await readdir(`/proc/${pid}/task`)) {
+      const children = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '')
+      for (const child of children.split(/\s+/)) if (/^\d+$/.test(child)) out.push(Number(child))
+    }
+  } catch { /* gone or unreadable */ }
+  return out
+}
+
 /** The pane's process and its descendants, from the Linux process tree. */
 async function processTree(root: number, limit = 64): Promise<number[]> {
   const seen: number[] = []
@@ -261,31 +293,16 @@ async function processTree(root: number, limit = 64): Promise<number[]> {
   while (queue.length && seen.length < limit) {
     const pid = queue.shift()!
     seen.push(pid)
-    try {
-      for (const task of await readdir(`/proc/${pid}/task`)) {
-        const children = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '')
-        for (const child of children.split(/\s+/)) if (/^\d+$/.test(child)) queue.push(Number(child))
-      }
-    } catch { /* gone or unreadable */ }
+    queue.push(...(await readDirectChildren(pid)))
   }
   return seen
 }
 
 /** Does the pane's `agy` have a child process (a command it started, still running)? */
 export async function agyHasChild(panePid: number): Promise<boolean> {
-  const children = async (pid: number): Promise<number[]> => {
-    const out: number[] = []
-    try {
-      for (const task of await readdir(`/proc/${pid}/task`)) {
-        const list = await readFile(`/proc/${pid}/task/${task}/children`, 'utf8').catch(() => '')
-        for (const child of list.split(/\s+/)) if (/^\d+$/.test(child)) out.push(Number(child))
-      }
-    } catch { /* gone or unreadable */ }
-    return out
-  }
-  for (const pid of await children(panePid)) {
+  for (const pid of await readDirectChildren(panePid)) {
     const comm = (await readFile(`/proc/${pid}/comm`, 'utf8').catch(() => '')).trim()
-    if (comm === 'agy' && (await children(pid)).length > 0) return true
+    if (comm === 'agy' && (await readDirectChildren(pid)).length > 0) return true
   }
   return false
 }
@@ -312,21 +329,106 @@ function loadSqlite(): Promise<SqliteModule | null> {
   return sqlite
 }
 
-/** Read one conversation file without writing to it. `commandProcess`: agy has a child process. */
-export async function readConversation(path: string, commandProcess = false): Promise<Pick<AntigravityPane, 'turn' | 'turnUpdatedAt' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
-  const mod = await loadSqlite()
-  if (!mod) return {}
-  let fileChangedMs: number | undefined
+const RESETS_IN_RE = /Resets in\s+(?:(\d+)d\s*)?(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i
+const PRINTABLE_ERROR_RE = /[A-Z][A-Z0-9_ ]{2,}(?:\([^)]*\))?:\s*[^\x00-\x1f]{4,200}/
+const MAX_CONVERSATION_CACHE = 64
+const conversationCache = new Map<string, { key: string; detail: DetailedAntigravityConversation }>()
+
+async function readWalHeaderHex(walPath: string): Promise<string> {
+  let handle
   try {
-    fileChangedMs = Math.round((await stat(path)).mtimeMs)
-    try {
-      // Only a non-empty WAL holds uncheckpointed writes; a 0-byte -wal file is a SQLite read/checkpoint artifact.
-      const wal = await stat(`${path}-wal`)
-      if (wal.size > 0) fileChangedMs = Math.max(fileChangedMs, Math.round(wal.mtimeMs))
-    } catch { /* no WAL */ }
+    handle = await open(walPath, 'r')
+    const buf = Buffer.alloc(32)
+    const { bytesRead } = await handle.read(buf, 0, 32, 0)
+    return buf.subarray(0, bytesRead).toString('hex')
   } catch {
-    return {}
+    return ''
+  } finally {
+    await handle?.close().catch(() => undefined)
   }
+}
+
+/** Drop cached SQLite conversation reads for DB files no longer attached to any active pane. */
+export function pruneAntigravityCache(activePaths: ReadonlySet<string>): void {
+  for (const key of conversationCache.keys()) if (!activePaths.has(key)) conversationCache.delete(key)
+}
+
+function parseResetsAt(payload: Uint8Array, baseMs: number | null): number | undefined {
+  if (baseMs === null) return undefined
+  const m = RESETS_IN_RE.exec(new TextDecoder('latin1').decode(payload))
+  if (!m || (!m[1] && !m[2] && !m[3] && !m[4])) return undefined
+  const secs = Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3] ?? 0) * 60 + Number(m[4] ?? 0)
+  return secs > 0 ? baseMs + secs * 1000 : undefined
+}
+
+function parseErrorReason(payload: Uint8Array): string | undefined {
+  const m = PRINTABLE_ERROR_RE.exec(new TextDecoder('latin1').decode(payload))
+  if (!m) return undefined
+  const clean = m[0].replace(/\s+/g, ' ').trim()
+  return clean.length > 200 ? `${clean.slice(0, 199)}…` : clean
+}
+
+export interface DetailedAntigravityConversation
+  extends Pick<AntigravityPane, 'turn' | 'turnUpdatedAt' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'> {
+  readable: boolean
+  fingerprint?: string
+  turnAnchorIdx?: number
+  turnStartedAt?: number
+  endReason?: 'normal' | 'interrupted' | 'limit' | 'error'
+  resetsAt?: number
+  errorReason?: string
+  backgroundShellCount: number
+  lastReplyPreview?: string
+}
+
+/** Read one conversation file without writing to it. `commandProcess`: agy has a child process. */
+export async function readConversation(
+  path: string,
+  commandProcess = false
+): Promise<Pick<AntigravityPane, 'turn' | 'turnUpdatedAt' | 'model' | 'modelLabel' | 'usedTokens' | 'windowTokens'>> {
+  const d = await readConversationDetailed(path, commandProcess)
+  if (!d.readable) return {}
+  const turn = d.turn === 'idle' && d.backgroundShellCount > 0 ? 'working' : d.turn
+  return {
+    ...(turn ? { turn } : {}),
+    ...(d.turnUpdatedAt !== undefined ? { turnUpdatedAt: d.turnUpdatedAt } : {}),
+    ...(d.model ? { model: d.model, modelLabel: d.modelLabel } : {}),
+    ...(d.usedTokens !== undefined && d.windowTokens !== undefined ? { usedTokens: d.usedTokens, windowTokens: d.windowTokens } : {})
+  }
+}
+
+/** Stat-cached read-only SQLite reader returning turn anchors, end classification, reset clock,
+ *  background shell count, and closing reply preview for canonical `NodeState`. */
+export async function readConversationDetailed(
+  path: string,
+  commandProcess = false
+): Promise<DetailedAntigravityConversation> {
+  const mod = await loadSqlite()
+  if (!mod) return { readable: false, backgroundShellCount: 0 }
+  let fileChangedMs: number
+  let fingerprint: string
+  try {
+    const base = await stat(path, { bigint: true })
+    fileChangedMs = Number(base.mtimeNs / 1_000_000n)
+    let walSig = '0:0:0:'
+    try {
+      // Only a non-empty WAL holds uncheckpointed writes; a 0-byte -wal file is a read/checkpoint artifact.
+      const walPath = `${path}-wal`
+      const wal = await stat(walPath, { bigint: true })
+      if (wal.size > 0n) {
+        fileChangedMs = Math.max(fileChangedMs, Number(wal.mtimeNs / 1_000_000n))
+        walSig = `${wal.ino}:${wal.size}:${wal.mtimeNs}:${await readWalHeaderHex(walPath)}`
+      }
+    } catch { /* no WAL */ }
+    fingerprint = `${base.ino}:${base.size}:${base.mtimeNs}:${walSig}`
+  } catch {
+    conversationCache.delete(path)
+    return { readable: false, backgroundShellCount: 0 }
+  }
+  const cacheKey = `${fingerprint}:${commandProcess ? 1 : 0}`
+  const cached = conversationCache.get(path)
+  if (cached && cached.key === cacheKey) return cached.detail
+
   let db: InstanceType<SqliteModule['DatabaseSync']> | undefined
   try {
     db = new mod.DatabaseSync(path, { readOnly: true })
@@ -341,47 +443,109 @@ export async function readConversation(path: string, commandProcess = false): Pr
     const steps: StepRow[] = rows.map(r => ({
       type: Number(r.type), status: Number(r.status), quota: Number(r.quota) === 1, retrying: Number(r.retrying) === 1
     }))
-    // Only a trailing reply's payload is read: whether it calls a tool, and what it still waits on.
+    const first = rows[0]
+    const turnAnchorIdx = first && Number(first.type) === USER_INPUT ? Number(first.idx) : undefined
     const last = steps[steps.length - 1]
-    const lastIdx = rows.length > 0 ? (rows[rows.length - 1].idx as number) : undefined
-    let waits = false
-    if (last && last.type === PLANNER_RESPONSE && !ENDED.has(last.status) && lastIdx !== undefined) {
-      const payload = (db.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(lastIdx) as
-        { p?: unknown } | undefined)?.p
-      last.callsTool = payload instanceof Uint8Array && replyCallsTool(payload)
-      if (!last.callsTool) waits = backgroundRunning(db, basename(path, '.db'), commandProcess)
+    const lastIdx = rows.length > 0 ? Number(rows[rows.length - 1].idx) : undefined
+    const readPayload = (idx: number | undefined): Uint8Array | undefined => {
+      if (idx === undefined) return undefined
+      const p = (db!.prepare('SELECT step_payload AS p FROM steps WHERE idx = ?').get(idx) as { p?: unknown } | undefined)?.p
+      return p instanceof Uint8Array ? p : undefined
     }
-    let stepAtMs: number | null = null
-    if (lastIdx !== undefined) {
+    const readStepMs = (idx: number | undefined): number | null => {
+      if (idx === undefined) return null
       try {
-        const meta = (db.prepare('SELECT metadata AS m FROM steps WHERE idx = ?').get(lastIdx) as
-          { m?: unknown } | undefined)?.m
-        if (meta instanceof Uint8Array) stepAtMs = stepTimestampFromMetadata(meta)
+        const m = (db!.prepare('SELECT metadata AS m FROM steps WHERE idx = ?').get(idx) as { m?: unknown } | undefined)?.m
+        return m instanceof Uint8Array ? stepTimestampFromMetadata(m) : null
       } catch {
-        // Older or minimal test tables without a `metadata` column fall back to file mtime.
+        return null
+      }
+    }
+    let bgCount = 0
+    let lastReplyPreview: string | undefined
+    let closedReply = false
+    const hasWaiting = steps.some(s => s.status === WAITING)
+    if (last && last.type === PLANNER_RESPONSE && !ENDED.has(last.status) && lastIdx !== undefined) {
+      const payload = readPayload(lastIdx)
+      last.callsTool = payload !== undefined && replyCallsTool(payload)
+      if (!last.callsTool && last.status === 3 && !hasWaiting) {
+        closedReply = true
+        bgCount = backgroundRunningCount(db, basename(path, '.db'), commandProcess)
+        if (payload) lastReplyPreview = replyPreviewText(payload)
       }
     }
     const earlier = db.prepare(
       `SELECT COUNT(*) AS n FROM steps
        WHERE idx < COALESCE((SELECT MAX(idx) FROM steps WHERE step_type = ${USER_INPUT}), 0)
+         AND step_type = ${TOOL}
          AND status IN (${[...ACTIVE].join(', ')})`
     ).get() as { n?: number | bigint } | undefined
-    const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get() as
-      { data?: Uint8Array } | undefined
+    const earlierActive = commandProcess ? Number(earlier?.n ?? 0) : 0
+    // A finished non-tool closing reply ends the turn when an earlier backgrounded command tool
+    // row (WaitMsBeforeAsync) stays ACTIVE with a live child under agy; expose it via backgroundShellCount.
+    const inTurnActive =
+      closedReply && commandProcess
+        ? steps.slice(0, -1).filter(s => s.type === TOOL && ACTIVE.has(s.status)).length
+        : 0
+    if (closedReply && commandProcess) {
+      bgCount = Math.max(bgCount, earlierActive + inTurnActive)
+    }
+    const turnSteps = closedReply
+      ? steps.map((s, idx) => (idx < steps.length - 1 && s.type === TOOL && ACTIVE.has(s.status) ? { ...s, status: 3 } : s))
+      : steps
+    const rawTurn = turnFromSteps(turnSteps, !closedReply && earlierActive > 0, false)
+    const turnStartedAt = readStepMs(turnAnchorIdx) ?? undefined
+    const stepAtMs = readStepMs(lastIdx)
+    const turnUpdatedAt = rawTurn ? (stepAtMs ?? fileChangedMs) : undefined
+    let endReason: DetailedAntigravityConversation['endReason']
+    let resetsAt: number | undefined
+    let errorReason: string | undefined
+    if (rawTurn === 'limit') {
+      endReason = 'limit'
+      const payload = readPayload(lastIdx)
+      if (payload) {
+        resetsAt = parseResetsAt(payload, stepAtMs)
+        errorReason = parseErrorReason(payload)
+      }
+    } else if (rawTurn === 'idle' && last) {
+      if (last.type === ERROR_MESSAGE || last.status === 7) {
+        endReason = 'error'
+        const payload = readPayload(lastIdx)
+        if (payload) errorReason = parseErrorReason(payload)
+      } else if (last.status === 6 || last.status === 12) {
+        endReason = 'interrupted'
+      } else {
+        endReason = 'normal'
+      }
+    }
+    const row = db.prepare('SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 1').get() as { data?: Uint8Array } | undefined
     const data = row?.data instanceof Uint8Array ? row.data : null
     const model = data ? modelFromGenMetadata(data) : null
     const used = data ? contextFromGenMetadata(data) : null
     const window = geminiWindowFor(model)
-    const turn = turnFromSteps(steps, commandProcess && Number(earlier?.n ?? 0) > 0, waits)
-    const turnUpdatedAt = turn ? (stepAtMs ?? fileChangedMs) : undefined
-    return {
-      ...(turn ? { turn } : {}),
+    const detail: DetailedAntigravityConversation = {
+      readable: true,
+      fingerprint,
+      ...(turnAnchorIdx !== undefined ? { turnAnchorIdx } : {}),
+      ...(turnStartedAt !== undefined ? { turnStartedAt } : {}),
+      ...(rawTurn ? { turn: rawTurn } : {}),
+      ...(endReason ? { endReason } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+      ...(errorReason ? { errorReason } : {}),
       ...(turnUpdatedAt !== undefined ? { turnUpdatedAt } : {}),
       ...(model ? { model, modelLabel: antigravityModelLabel(model) } : {}),
-      ...(used !== null && window ? { usedTokens: used, windowTokens: window } : {})
+      ...(used !== null && window ? { usedTokens: used, windowTokens: window } : {}),
+      backgroundShellCount: bgCount,
+      ...(lastReplyPreview ? { lastReplyPreview } : {})
     }
+    conversationCache.set(path, { key: cacheKey, detail })
+    if (conversationCache.size > MAX_CONVERSATION_CACHE) {
+      const oldest = conversationCache.keys().next().value
+      if (oldest !== undefined) conversationCache.delete(oldest)
+    }
+    return detail
   } catch {
-    return {}
+    return { readable: false, backgroundShellCount: 0 }
   } finally {
     try { db?.close() } catch { /* already closed */ }
   }

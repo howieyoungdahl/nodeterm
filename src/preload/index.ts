@@ -762,6 +762,18 @@ const api: NodeTerminalApi = {
     return () => ipcRenderer.removeListener(IPC.agentUnreadClear, handler)
   },
   agentStatusSnapshot: () => ipcRenderer.invoke(IPC.agentStatusSnapshot),
+  nodeStateSnapshot: () => ipcRenderer.invoke(IPC.nodeStateSnapshot),
+  onNodeStatePatch: (listener) => {
+    const handler = (_e: unknown, payload: Parameters<typeof listener>[0]) => listener(payload)
+    ipcRenderer.on(IPC.nodeStatePatch, handler)
+    return () => ipcRenderer.removeListener(IPC.nodeStatePatch, handler)
+  },
+  nodeStateMarkSeen: (nodeId, turnId) => {
+    void ipcRenderer.invoke(IPC.nodeStateMarkSeen, { nodeId, turnId })
+  },
+  nodeStatePinUnread: (nodeId, turnId) => {
+    void ipcRenderer.invoke(IPC.nodeStatePinUnread, { nodeId, turnId })
+  },
   nodePaneEvidence: (nodeIds: string[]) => ipcRenderer.invoke(IPC.nodeStatusPanes, nodeIds),
   canvasLayout: {
     plan: (request: unknown) => ipcRenderer.invoke(IPC.canvasLayoutPlan, request),

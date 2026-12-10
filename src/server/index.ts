@@ -101,7 +101,7 @@ import {
   type MirrorServer,
   setNodeSessionName,
   sessionNameSweepEntries,
-  startAntigravityMirrorSweep,
+  recordAntigravityPanes,
   nodeSessionName,
   mirrorEntry,
   EXPIRE_MS,
@@ -114,6 +114,8 @@ import { createAckSweeper } from '../core/ack-sweep'
 import { createSessionReaper } from '../core/session-budget'
 import { startSessionMemoryService, sshScopePredicate } from '../core/session-memory-service'
 import { registerNodeStatusIpc } from '../core/node-status-service'
+import { createLocalPaneObserver } from '../core/node-state-adapters'
+import { createCanonicalNodeStateService } from '../core/canonical-node-state-service'
 import { registerCanvasLayoutIpc } from '../core/canvas-layout'
 import { createMemoryPressureMonitor } from '../core/memory-pressure'
 import { createPtyPressureMonitor } from '../core/pty-pressure'
@@ -504,6 +506,7 @@ export async function startServer(
     sendText: (nodeId, text) => ptyManager.sendText(nodeId, text),
     onRemoved: (nodeIds) => {
       for (const nodeId of nodeIds) clearNode(nodeId)
+      canonicalNodeState?.removeNodes(nodeIds)
       canvasControl?.forgetNodes(nodeIds)
     },
     // Same reasoning as the headless factory's publishProject (see server/canvas-control.ts): a
@@ -568,6 +571,54 @@ export async function startServer(
     publish: project => platform.broadcast(IPC.workspaceServerChange, cleanupPersistence.publication(project))
   })
   const operatorBindings = new OperatorSessionBindings()
+  let canonicalNodeState!: ReturnType<typeof createCanonicalNodeStateService>
+  const paneObserver = createLocalPaneObserver({
+    codexBindingFor: (nodeId) => canonicalNodeState.codexBindingFor(nodeId),
+    claudeTranscriptHintFor: (nodeId, sessionId) =>
+      canonicalNodeState.claudeTranscriptHintFor(nodeId, sessionId)
+  })
+  canonicalNodeState = createCanonicalNodeStateService({
+    dataDir: config.dataDir,
+    listPanes: () => ptyManager.listLocalActivePanes(),
+    observePane: (pane) => paneObserver.observePane(pane),
+    beginPass: () => paneObserver.beginPass(),
+    endPass: () => paneObserver.endPass(),
+    knownNodeIds: () => {
+      const sshIds = new Set(workspaceStore.sshProjectIds())
+      return workspaceStore
+        .persistedCanvases()
+        .filter((project) => !sshIds.has(project.id))
+        .flatMap((project) => project.nodes.filter((node) => node.kind === 'terminal').map((node) => node.id))
+    },
+    onPatch: (patch) => {
+      platform.broadcast(IPC.nodeStatePatch, patch)
+    },
+    // Reuse each canonical sweep to keep the legacy phone mirror's Antigravity metadata fresh
+    // without running a second tmux + /proc + SQLite polling loop.
+    onSweep: (states) => {
+      const active = states
+        .filter((s) => s.process.status === 'running' && s.process.provider === 'antigravity')
+        .map((s) => ({
+          nodeId: s.nodeId,
+          ...(s.session?.provider === 'antigravity'
+            ? {
+                conversationId: s.session.sessionId,
+                ...(s.session.model ? { model: s.session.model } : {}),
+                ...(s.session.modelLabel ? { modelLabel: s.session.modelLabel } : {}),
+                ...(s.session.usedTokens !== undefined && s.session.windowTokens !== undefined
+                  ? { usedTokens: s.session.usedTokens, windowTokens: s.session.windowTokens }
+                  : {})
+              }
+            : {})
+        }))
+      recordAntigravityPanes(active)
+    }
+  })
+  const rawSendText = ptyManager.sendText.bind(ptyManager)
+  ptyManager.sendText = async (persistKey, text, opts) => {
+    if (opts?.enter !== false) canonicalNodeState.recordProgrammaticSend(persistKey)
+    return rawSendText(persistKey, text, opts)
+  }
   const { contextTail, geminiContextTail } = wireAgentStatus(platform, {
     onRegistration: (agentId, nodeId, verified) =>
       canvasControl?.onHookRegistration(agentId, nodeId, verified),
@@ -577,20 +628,40 @@ export async function startServer(
         if (event.recurringEnd) activeLoopNodes.delete(event.nodeId)
         else activeLoopNodes.add(event.nodeId)
       }
+      canonicalNodeState.observeHookEvent(event)
       void cleanupActivity.observe(event)
       canvasControl?.onAgentEvent(event)
     },
-    onSessionHook: (agentId, nodeId, payload, verified, transcriptPath) =>
+    onTranscript: (agentId, nodeId, sessionId, transcriptPath) =>
+      canonicalNodeState.observeTranscriptBinding(agentId, nodeId, sessionId, transcriptPath),
+    onSessionHook: (agentId, nodeId, payload, verified, transcriptPath) => {
       operatorBindings.observeHook(agentId, nodeId, payload, verified, transcriptPath)
+      const sid = typeof payload.session_id === 'string' ? payload.session_id : undefined
+      if (verified && sid && transcriptPath) {
+        canonicalNodeState.observeTranscriptBinding(agentId, nodeId, sid, transcriptPath)
+      }
+    }
+  })
+  platform.handle(IPC.nodeStateSnapshot, () => canonicalNodeState.snapshot())
+  platform.handle(IPC.nodeStateMarkSeen, (payload: { nodeId?: string; turnId?: string } | string) => {
+    const nodeId = typeof payload === 'string' ? payload : payload?.nodeId
+    const turnId = typeof payload === 'string' ? undefined : payload?.turnId
+    if (!nodeId) return
+    canonicalNodeState.markSeen(nodeId, turnId)
+    ackDone(nodeId)
+  })
+  platform.handle(IPC.nodeStatePinUnread, (payload: { nodeId?: string; turnId?: string } | string) => {
+    const nodeId = typeof payload === 'string' ? payload : payload?.nodeId
+    const turnId = typeof payload === 'string' ? undefined : payload?.turnId
+    if (!nodeId) return
+    canonicalNodeState.pinUnread(nodeId, turnId)
+    markNodeUnread(nodeId)
   })
   const resolveSessionName = (sessionId: string, accountId?: string, agentId?: string) =>
     readAgentSessionName(sessionId, accountId, agentId, {
       geminiPathFor: (id) => geminiContextTail.pathFor(id)
     })
   platform.handle(IPC.ptyReadSessionName, resolveSessionName)
-  // Foreground Antigravity posts no hooks, so without this the mirror (the phone's only source)
-  // keeps naming the hook session that ran in the pane before `agy` (W-1650).
-  startAntigravityMirrorSweep(() => ptyManager.listAntigravityPanes())
   // Keep every agent node's session name fresh in the mirror — including nodes no canvas has
   // mounted (the phone lists them all; see core/session-name-sweep.ts).
   startSessionNameSweep({
@@ -627,6 +698,7 @@ export async function startServer(
       // browser canvas NEEDS YOU badge clears instantly, ahead of the held hook's second POST (an
       // idempotent duplicate). See docs/hook-reply-approvals.md.
       if (ok) {
+        canonicalNodeState.clearPendingApproval(nodeId, pendingId)
         const ev = syntheticAnsweredEvent(nodeId, pendingId, decision)
         if (ev) {
           platform.broadcast(IPC.agentStatus, ev)
@@ -641,12 +713,15 @@ export async function startServer(
   // inbox event(s) + re-sends an 'end' live-update so the paired phone dismisses its lingering DONE
   // Live Activity. Fire-and-forget; no-op with no unresolved done.
   platform.handle(IPC.agentAckDone, (nodeId: string) => {
+    canonicalNodeState.markSeen(nodeId)
     ackDone(nodeId)
   })
   platform.handle(IPC.agentMarkUnread, (nodeId: string) => {
+    canonicalNodeState.pinUnread(nodeId)
     markNodeUnread(nodeId)
   })
   platform.handle(IPC.agentRecordUserInput, (nodeId: string) => {
+    canonicalNodeState.recordUserInput(nodeId)
     recordNodeUserInput(nodeId)
   })
   // Last-known status for every node the mirror can still speak for — a PULL seed so a freshly
@@ -670,7 +745,10 @@ export async function startServer(
   // SSH projects (v1); a host it hosts writes its own acks here. See core/ack-sweep.ts.
   createAckSweeper({
     handlers: {
-      ackDone,
+      ackDone: (nodeId) => {
+        canonicalNodeState.markSeen(nodeId)
+        ackDone(nodeId)
+      },
       onUnreadClear: (nodeId) => platform.broadcast(IPC.agentUnreadClear, nodeId)
     }
   }).start()
@@ -854,6 +932,7 @@ export async function startServer(
     }
   }
   deadCardReaper.start()
+  canonicalNodeState.start()
 
   if (config.canvasControl === true) {
     try {
@@ -976,8 +1055,10 @@ export async function startServer(
         // Kill any in-flight setup/archive run: it is a detached process group, so nothing else in
         // this teardown reaches it. Same call, same reason, in the serving branch's close() below.
         projectSetupService.disposeAll()
-        // Detach PTY clients — tmux sessions keep running (Phase 1 contract).
         sessionReaper.stop()
+        canonicalNodeState.stop()
+        await canonicalNodeState.flush().catch(() => undefined)
+        // Detach PTY clients — tmux sessions keep running (Phase 1 contract).
         deadCardReaper.stop()
         pressure.stop()
         ptyPressure.stop()
@@ -1014,6 +1095,8 @@ export async function startServer(
     token: opsToken,
     conversations: operatorConversations,
     nodes: () => nodeOps.list(),
+    nodeStates: () => canonicalNodeState.snapshot(),
+    nodeState: (nodeId) => canonicalNodeState.get(nodeId),
     sweep: (dryRun, force) => nodeOps.sweep(dryRun, force),
     remove: (nodeId, force) => nodeOps.remove(nodeId, force),
     adoptOrphans: () => nodeOps.adoptOrphans(),
@@ -1088,6 +1171,8 @@ export async function startServer(
       projectSetupService.disposeAll()
       // Detach PTY clients — tmux sessions keep running (Phase 1 contract; never kill the server).
       sessionReaper.stop()
+      canonicalNodeState.stop()
+      await canonicalNodeState.flush().catch(() => undefined)
       deadCardReaper.stop()
       pressure.stop()
       ptyPressure.stop()

@@ -324,6 +324,7 @@ import {
 import { useProjects } from '../state/projects'
 import { NO_BACKGROUND, useExternalBoard } from '../state/externalTaskBoard'
 import { useAgentStatus } from '../state/agentStatus'
+import { hasBackgroundShells, type CanonicalNodeState } from '@shared/canonical-node-state'
 import { normalizeSessionLabel } from '../lib/sessionLabel'
 import { seedAgentStatusFromHost } from '../lib/seedAgentStatus'
 import { runFailureProbe } from '../lib/failureProbe'
@@ -10725,8 +10726,170 @@ export function Canvas() {
     // same fact the mirror keeps as `childAsk` (reduceEntry). Only that child's next `working` ends
     // the ask; a state the node's own turn sets drops it. In memory only, like the mirror's.
     const childAsks = new Map<string, { agent: string; returnTo?: AgentState }>()
+    const syncCanonicalContext = (node: CanonicalNodeState) => {
+      const s = node.session
+      if (!s || s.usedTokens === undefined || !s.windowTokens) return
+      const sessionId = s.provider === 'antigravity' ? `antigravity:${s.sessionId}` : s.sessionId
+      const prior = useContextWindow.getState().bySessionId[sessionId]
+      const updatedAt = node.turn.updatedAt ?? node.turn.endedAt ?? node.observation.observedAt
+      if (
+        prior &&
+        prior.usedTokens === s.usedTokens &&
+        prior.windowTokens === s.windowTokens &&
+        prior.model === (s.model ?? null)
+      ) {
+        return
+      }
+      useContextWindow.getState().set({
+        sessionId,
+        model: s.model ?? null,
+        usedTokens: s.usedTokens,
+        windowTokens: s.windowTokens,
+        usedPercent: (s.usedTokens / s.windowTokens) * 100,
+        updatedAt
+      })
+    }
+    const isWatchingNode = (nodeId: string): boolean => {
+      const kanbanOpenNow = isKanbanOpen(useProjects.getState().activeProjectId ?? '')
+      return (
+        document.hasFocus() &&
+        (kanbanOpenNow ? kanbanModalNodeRef.current === nodeId : useAgentStatus.getState().activeId === nodeId)
+      )
+    }
+    const notifyUser = (nodeId: string, label: string, statusText: string, body: string, sound: 'done' | 'needsYou') => {
+      const snd = useSettings.getState().settings
+      if (snd.soundEffects) {
+        const t = Date.now()
+        if (t - (sfxCooldownRef.current[nodeId] ?? 0) >= 5000) {
+          sfxCooldownRef.current[nodeId] = t
+          playSfx(sound, snd.soundVolume)
+        }
+      }
+      if (document.hasFocus()) return
+      const s = useSettings.getState().settings
+      if (!(s.notifyOnClaudeDone && s.notifyConsentAsked)) return
+      const now = Date.now()
+      if (now - (notifyCooldownRef.current[nodeId] ?? 0) < 5000) return
+      notifyCooldownRef.current[nodeId] = now
+      void window.nodeTerminal.notify({
+        title: `${contextFor(nodeId)} — ${label} ${statusText}`,
+        body,
+        nodeId
+      })
+    }
+    let disposed = false
+    let snapshotSeq = 0
+    let snapshotInFlight = false
+    const pullCanonicalSnapshot = (initial = false) => {
+      if (disposed || snapshotInFlight) return
+      if (typeof api.nodeStateSnapshot !== 'function') {
+        if (initial) void seedAgentStatusFromHost(api, useAgentStatus)
+        return
+      }
+      snapshotInFlight = true
+      const seq = ++snapshotSeq
+      void api
+        .nodeStateSnapshot()
+        .then((snapshot) => {
+          if (disposed || seq !== snapshotSeq) return
+          if (snapshot?.v === 2 && snapshot.nodes) {
+            useAgentStatus.getState().applyCanonicalSnapshot(snapshot)
+            for (const node of Object.values(snapshot.nodes)) syncCanonicalContext(node)
+          } else if (initial) {
+            void seedAgentStatusFromHost(api, useAgentStatus)
+          }
+        })
+        .catch(() => {
+          if (!disposed && initial) void seedAgentStatusFromHost(api, useAgentStatus)
+        })
+        .finally(() => {
+          snapshotInFlight = false
+        })
+    }
+    const lastNotifiedTurnById = new Map<string, string>()
+    const unsubscribeCanonical = api.onNodeStatePatch?.((patch) => {
+      const store = useAgentStatus.getState()
+      if (!store.canonicalAuthoritative) {
+        pullCanonicalSnapshot(false)
+        return
+      }
+      if (store.canonicalBootId && patch.bootId !== store.canonicalBootId) {
+        pullCanonicalSnapshot(false)
+        return
+      }
+      if (patch.rev <= store.canonicalRev) return
+      const prevMap = store.canonicalById
+      store.applyCanonicalPatch(patch)
+      for (const next of patch.updated) {
+        syncCanonicalContext(next)
+        const prev = prevMap[next.nodeId]
+        if (!prev) continue
+        const provider = next.session?.provider ?? next.process.provider
+        const label =
+          provider === 'antigravity'
+            ? 'Antigravity'
+            : (provider ? agentConfig(provider as AgentId)?.label : undefined) ?? 'Agent'
+        const becameEnded =
+          prev.turn.state === 'working' ||
+          prev.turn.state === 'needs_input' ||
+          hasBackgroundShells(prev) ||
+          (prev.process.status === 'running' && prev.turn.id !== next.turn.id)
+        if (
+          next.turn.state === 'ended' &&
+          !hasBackgroundShells(next) &&
+          next.turn.endReason !== 'interrupted' &&
+          next.turn.id &&
+          becameEnded &&
+          next.attention.seenTurnId !== next.turn.id &&
+          lastNotifiedTurnById.get(next.nodeId) !== next.turn.id
+        ) {
+          lastNotifiedTurnById.set(next.nodeId, next.turn.id)
+          if (isWatchingNode(next.nodeId)) {
+            useAgentStatus.getState().clearUnread(next.nodeId)
+          } else {
+            notifyUser(
+              next.nodeId,
+              label,
+              'finished',
+              clip(next.turn.lastReplyPreview) || `${label} finished its turn.`,
+              'done'
+            )
+          }
+        } else if (next.turn.state === 'needs_input' && prev.turn.state !== 'needs_input') {
+          const fallback =
+            next.turn.inputKind === 'approval'
+              ? `${label} needs permission to continue.`
+              : `${label} is waiting for your response.`
+          notifyUser(next.nodeId, label, 'needs input', clip(next.turn.reason) || fallback, 'needsYou')
+        }
+      }
+    })
     const unsubscribe = api.onAgentStatus((e: NormalizedAgentEvent) => {
       const cs = useAgentStatus.getState()
+      if (cs.canonicalAuthoritative) {
+        // Server canonical v2 snapshots own session/turn/unread state; keep only auxiliary UI cards
+        // (subagent fan-out and in-session /loop iterations) fed by raw normalized events.
+        const an = useAgentNodes.getState()
+        if (e.kind === 'state') {
+          if (e.newTurn) an.clearForParent(e.nodeId)
+          if (e.newTurn && e.task) {
+            const m = e.task.match(/^\s*\/(loop|schedule|cron)\b/)
+            if (m) cs.setLoop(e.nodeId, true, m[1] as 'loop' | 'schedule' | 'cron', { task: e.task })
+          }
+          if (e.state === 'done' && !e.interrupted && !e.idle) cs.bumpLoop(e.nodeId, e.lastMessage)
+          return
+        }
+        if (e.kind === 'session') {
+          if (e.sessionPhase === 'end') {
+            if (cs.byId[e.nodeId]?.loop?.kind === 'loop') {
+              cs.setLoop(e.nodeId, false)
+              an.clearLoop(e.nodeId)
+            }
+            an.clearForParent(e.nodeId)
+          }
+          return
+        }
+      }
       if (e.sessionId) cs.setSessionId(e.nodeId, e.sessionId)
       // Which Claude account the posting session is ACTUALLY on (hook-derived label, D3). Captured
       // off any event that carries one, exactly like `sessionId` above: a plain terminal running
@@ -10918,8 +11081,15 @@ export function Canvas() {
     // any event arriving during the round-trip wins (the store refuses to clobber a live state).
     // Fire-and-forget and never throws: no snapshot (older host, E_UNSUPPORTED, dropped socket)
     // simply leaves the badges as they were.
-    void seedAgentStatusFromHost(api, useAgentStatus)
-    return unsubscribe
+    pullCanonicalSnapshot(true)
+    const onWorkspaceResync = () => pullCanonicalSnapshot(false)
+    window.addEventListener('nodeterm:workspace-resync', onWorkspaceResync)
+    return () => {
+      disposed = true
+      window.removeEventListener('nodeterm:workspace-resync', onWorkspaceResync)
+      unsubscribe()
+      unsubscribeCanonical?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -10928,7 +11098,7 @@ export function Canvas() {
     let inFlight = false
     let disposed = false
     const poll = async () => {
-      if (inFlight || disposed) return
+      if (inFlight || disposed || useAgentStatus.getState().canonicalAuthoritative) return
       inFlight = true
       const observedAt = Date.now()
       try {
@@ -10994,7 +11164,7 @@ export function Canvas() {
       ? (ids: string[]) => api.nodePaneEvidence(ids)
       : undefined
     const pass = async (): Promise<void> => {
-      if (inFlight || disposed) return
+      if (inFlight || disposed || useAgentStatus.getState().canonicalAuthoritative) return
       inFlight = true
       try {
         const cs = useAgentStatus.getState()

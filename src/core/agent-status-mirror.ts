@@ -596,6 +596,22 @@ export function reduceEntry(
       next.childAsk = { agent: ev.child, ...(before ? { returnTo: before } : {}) }
     }
   } else if (ev.kind === 'session' && ev.sessionSource !== 'compact') {
+    // Resuming the same session that already holds a completed turn is a process boundary, not a
+    // brand-new turn-free conversation: clear `stateVerified` (this incarnation has not proven
+    // itself yet) while keeping the completed state and its original finish timestamp.
+    if (
+      ev.sessionPhase === 'start' &&
+      ev.sessionSource === 'resume' &&
+      prev?.state === 'done' &&
+      ev.sessionId &&
+      prev.sessionId === ev.sessionId
+    ) {
+      next.stateVerified = false
+      if (!sessionLive) next.ownerSessionId = ev.sessionId
+      delete next.endedAt
+      delete next.idleSince
+      return next
+    }
     // Session boundaries reset state; only start establishes a positive idle fact.
     // The proof goes with the state it was about, and `false` is passed EXPLICITLY rather than
     // `ev.verified`: this commits idle, and "the idle was verified" is not a claim worth making.

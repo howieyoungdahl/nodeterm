@@ -1,3 +1,4 @@
+import { isCanonicalNodeUnread } from '@shared/canonical-node-state'
 import type { LaneStatusRow } from '@shared/external-task-board'
 import type { AgentNodeStatus } from '../state/agentStatus'
 
@@ -52,6 +53,9 @@ export function isNodeUnread(
   collectedAt?: string,
   lastSeenAt?: number
 ): boolean {
+  if (status?.canonical) {
+    return isCanonicalNodeUnread(status.canonical)
+  }
   const state = status?.state
   if (state === 'working' || state === 'waiting' || state === 'blocked') return false
   if (status?.antigravity?.active && (status.antigravity.turn === 'working' || status.antigravity.turn === 'waiting')) {
