@@ -263,3 +263,17 @@ describe('node creation resolves its project LIVE and only onto a matching canva
     expect(liveRecordReads.length).toBe(4)
   })
 })
+
+describe('addTerminal surfaces newly created plain terminals in both board and canvas views', () => {
+  it('opens the card modal when the board is up and focuses/frames the terminal on the canvas', () => {
+    const start = CANVAS_SRC.indexOf('const addTerminal = useCallback(')
+    const end = CANVAS_SRC.indexOf('const runInTerminal = useCallback(', start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const body = CANVAS_SRC.slice(start, end)
+    expect(body).toContain('const boardOpen = isKanbanOpen(targetProjectId)')
+    expect(body).toContain('useViewMode.getState().requestCard(node.id)')
+    expect(body).toContain('frameNodeRef.current(placed)')
+    expect(body).toContain('useTerminalFocus.getState().request(node.id)')
+  })
+})

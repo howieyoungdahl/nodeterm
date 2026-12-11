@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import type { ExternalTask, LaneStatusRow } from '@shared/external-task-board'
-import { LANE_COLUMNS, laneCardSummary, LIVE_LANE_SUMMARY, type LaneColumnId } from '../../lib/laneBoardColumns'
+import { LANE_COLUMNS, laneCardSummary, LIVE_LANE_SUMMARY, PLAIN_TERMINAL_SUMMARY, type LaneColumnId } from '../../lib/laneBoardColumns'
 import { taskDisplayTitle } from '../../state/externalTaskBoard'
 import type { KanbanSession } from './KanbanView'
 
@@ -34,7 +34,7 @@ export function LaneLights({ columns, rows, models, tasks, onOpenTerminal, onOpe
     const areas = new Map<string, Light[]>()
     for (const column of columns) {
       for (const session of column.cards) {
-        const area = rows.get(session.id)?.area?.trim() || 'No work area'
+        const area = rows.get(session.id)?.area?.trim() || (column.id === 'terminals' ? 'Terminals' : 'No work area')
         const lights = areas.get(area) ?? []
         lights.push({ session, state: column.id, status: column.title })
         areas.set(area, lights)
@@ -75,7 +75,11 @@ export function LaneLights({ columns, rows, models, tasks, onOpenTerminal, onOpe
   }) : []
   const row = selectedId ? rows.get(selectedId) : undefined
   const titleFor = (session: KanbanSession) => taskDisplayTitle(session.title, session.titleAuto, tasks.get(session.id))
-  const summary = row ? laneCardSummary(row) : LIVE_LANE_SUMMARY
+  const summary = row
+    ? laneCardSummary(row)
+    : selected?.state === 'terminals'
+      ? PLAIN_TERMINAL_SUMMARY
+      : LIVE_LANE_SUMMARY
   const selectionModel = selectedId ? models.get(selectedId) : undefined
 
   function changeZoom(next: number) {

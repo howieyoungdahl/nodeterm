@@ -8844,7 +8844,7 @@ button.group-node__setup:disabled {
 .kanban-board__columns--lanes .kanban-col__header,
 .kanban-board__columns--lanes .kanban-col__title { cursor: default; }
 .kanban-board__columns--lanes {
-  --lane-columns: 8;
+  --lane-columns: 9;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(200px, 1fr);
@@ -9101,6 +9101,7 @@ button.group-node__setup:disabled {
 .lane-light--your-turn { border: 2px solid var(--caution); }
 .lane-light--replaced { border: 2px solid var(--muted); opacity: 0.5; }
 .lane-light--idle { border: 2px dashed var(--muted); }
+.lane-light--terminals { border: 2px solid var(--accent-text); border-radius: 3px; }
 .lane-lights__edge {
   box-sizing: border-box;
   position: absolute;

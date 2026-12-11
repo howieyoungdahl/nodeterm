@@ -9,7 +9,8 @@ export const LANE_COLUMNS = [
   { id: 'waiting', title: 'Waiting' },
   { id: 'parked', title: 'Parked' },
   { id: 'replaced', title: 'Replaced' },
-  { id: 'idle', title: 'Stopped' }
+  { id: 'idle', title: 'Stopped' },
+  { id: 'terminals', title: 'Terminals' }
 ] as const
 
 /**
@@ -25,9 +26,10 @@ export const NO_REASON = 'No reason known'
 
 export type LaneColumnId = typeof LANE_COLUMNS[number]['id']
 export type LaneSortMode = 'unread' | 'newest' | 'oldest' | 'title'
-/** Where an agent's card goes when the recorder has no row for it: by what this app itself sees. */
-export type LiveLane = 'working' | 'needs-you' | 'idle'
+/** Where an unlisted terminal card goes: agents by live status, plain shells in Terminals. */
+export type LiveLane = 'working' | 'needs-you' | 'idle' | 'terminals'
 export const LIVE_LANE_SUMMARY = 'Not in the lane record yet'
+export const PLAIN_TERMINAL_SUMMARY = 'Plain terminal'
 
 export interface LaneBoardOptions<Card extends { id: string }> {
   sortMode?: LaneSortMode
@@ -108,10 +110,10 @@ function turnEndedMs(row: LaneStatusRow | undefined, liveMs?: number): number {
 }
 
 /**
- * Every card is a lane or it is not shown. A card the recorder lists goes by its row. An agent's
- * card it does not list (a provider it cannot see, a card newer than its last pass) goes by `live`.
- * A card with neither is no lane at all: a plain terminal, a note, a browser. Those are counted,
- * never given a column of their own.
+ * Every card is a lane or a plain terminal, or it is not shown. A card the recorder lists goes by
+ * its row. An unlisted terminal goes by `live` (agent cards by live status, plain non-agentic
+ * shells in Terminals). A card with neither is not a terminal lane: a note or a browser. Those are
+ * counted, never given a column of their own.
  *
  * Columns sort according to `options.sortMode` (default `unread`: unread/unseen first, then
  * freshest `turn_ended_at` descending, preserving original relative order as a tie-breaker).
