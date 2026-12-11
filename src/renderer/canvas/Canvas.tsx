@@ -1300,6 +1300,7 @@ export function Canvas() {
   // focusNodeById, for callbacks declared ABOVE its definition (openFile's dedupe focuses the
   // already-open node). Assigned right after the definition, same render-mirror idiom as nodesRef.
   const focusNodeRef = useRef<(nodeId: string, opts?: { deferRead?: boolean }) => void>(() => {})
+  const frameNodeRef = useRef<(node: Node) => void>(() => {})
   const lastAttentionJumpRef = useRef<string | null>(null)
   // Rolling record of popup-spawned browser nodes (url + source + timestamp) so the deps-[]
   // onBrowserNewWindow effect can dedup repeat opens and rate-cap a flood of window.open calls.
@@ -3571,9 +3572,21 @@ export function Canvas() {
         initialCommand,
         project?.ssh
       )
-      setNodes((ns) => [...ns, groupId ? parentInto(node, groupId) : node])
+      const placed = groupId ? parentInto(node, groupId) : node
+      const boardOpen = isKanbanOpen(targetProjectId)
+      setNodes((ns) =>
+        boardOpen
+          ? [...ns, placed]
+          : [...ns.map((n) => (n.selected ? { ...n, selected: false } : n)), { ...placed, selected: true }]
+      )
       markDirty()
       requestSaveFlush()
+      if (boardOpen) {
+        useViewMode.getState().requestCard(node.id)
+      } else {
+        if (!center) frameNodeRef.current(placed)
+        useTerminalFocus.getState().request(node.id)
+      }
     },
     [setNodes, markDirty, requestSaveFlush, emptyNodePos, cwdForNewNodeIn, parentInto]
   )
@@ -6423,6 +6436,7 @@ export function Canvas() {
     },
     [fitView, setViewport, getInternalNode, hiddenBackground, activeProjectId]
   )
+  frameNodeRef.current = frameNode
 
   const goToNode = useCallback(
     (node: Node) => {

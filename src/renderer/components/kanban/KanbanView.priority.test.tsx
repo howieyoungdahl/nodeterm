@@ -228,15 +228,16 @@ it('uses Lanes for configured projects and shares model, label and workflow filt
     expect(card('lead').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(card('lead').textContent).not.toContain('supporting sessions')
     expect(host.querySelectorAll('[data-node-id="helper"]')).toHaveLength(1)
-    // No catch-all column. An agent the recorder cannot see goes by its own badge, and says its detail is missing.
+    // Fixed lane columns include Terminals so plain shells stay visible on the board.
     expect([...host.querySelectorAll('.kanban-board__columns--lanes .kanban-col')].map(column => column.getAttribute('aria-label'))).toEqual(
-      ['Working', 'Needs you', 'Unseen replies', 'Your turn', 'Waiting', 'Parked', 'Replaced', 'Stopped'])
+      ['Working', 'Needs you', 'Unseen replies', 'Your turn', 'Waiting', 'Parked', 'Replaced', 'Stopped', 'Terminals'])
     // Stopped counts the cards the recorder knows no reason for; an agent it has not listed yet is not one.
     expect(host.querySelector('.kanban-col__unexplained')).toBeNull()
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Needs you')
     expect(card('unseen-agent').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Not in the lane record yet')
-    // A bare shell is not a lane.
-    expect(host.querySelector('[data-node-id="plain-shell"]')).toBeNull()
+    // A plain non-agentic terminal appears in the Terminals column instead of disappearing behind the board.
+    expect(card('plain-shell').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Terminals')
+    expect(card('plain-shell').querySelector('.kanban-card__lane-summary')?.textContent).toBe('Plain terminal')
     act(() => useAgentStatus.setState({ byId: { 'unseen-agent': { state: 'working', stateAt: Date.now(), unread: false } } }))
     expect(card('unseen-agent').closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
     expect(menuText('working')).not.toContain('Move to')
@@ -352,7 +353,7 @@ it('shows Unseen replies lane, neon UNREAD badge, and inline mark-seen button', 
 
     const unseenCol = host.querySelector('.kanban-col[aria-label="Unseen replies"]')!
     const lanesGrid = host.querySelector<HTMLElement>('.kanban-board__columns--lanes')!
-    expect(lanesGrid.style.getPropertyValue('--lane-columns')).toBe('8')
+    expect(lanesGrid.style.getPropertyValue('--lane-columns')).toBe('9')
     const unseenIds = [...unseenCol.querySelectorAll('.kanban-card')].map(el => el.getAttribute('data-node-id'))
     expect(unseenIds).toEqual(['newer', 'older'])
     const newerCard = unseenCol.querySelector('[data-node-id="newer"]')!
@@ -496,6 +497,154 @@ it('filters Lanes Columns and Lights by card origin (All, Typed by me, Agent-sta
       useProjects.setState({ activeProjectId: previousProject })
       useViewMode.setState({ laneOriginByProject: previousOrigin })
       useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+    })
+  }
+})
+
+it('shows plain non-agentic terminals in Lanes Columns, Lights, origin filters, and promotes them when an agent starts', () => {
+  const project = 'lanes-plain-terminal-test'
+  const previousBoard = useExternalBoard.getState()
+  const previousProject = useProjects.getState().activeProjectId
+  const previousOrigin = useViewMode.getState().laneOriginByProject
+  const board: ProjectKanban = { columns: [], assignments: [] }
+  const sessions: KanbanSession[] = [
+    { ...session('agent-1'), kind: 'terminal', agentId: 'claude', agentModel: 'claude-sonnet-4-5' },
+    { ...session('plain-user'), kind: 'terminal' },
+    { ...session('plain-agent'), kind: 'terminal', agentCreated: true },
+    session('sticky-note')
+  ]
+  const onModalNodeChange = vi.fn()
+  const onCreateNode = vi.fn(() => 'plain-user')
+  const pickOrigin = (label: string) => act(() => {
+    const btn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Lane origin"] button')]
+      .find((b) => b.textContent === label)!
+    btn.click()
+  })
+  const pickLaneView = (label: string) => act(() => {
+    const btn = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Lanes view"] button')]
+      .find((b) => b.textContent === label)!
+    btn.click()
+  })
+  try {
+    act(() => {
+      useProjects.setState({ activeProjectId: project })
+      useViewMode.setState({ laneOriginByProject: {} })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+      useExternalBoard.setState({
+        project,
+        available: true,
+        laneStatusConfigured: true,
+        reading: false,
+        laneStatus: {
+          collected_at: '2026-12-11T05:00:00Z',
+          rows: [{ node: 'agent-1', state: 'working', model: 'claude-sonnet-4-5' }]
+        }
+      })
+      root.render(
+        <KanbanView
+          {...props}
+          sessions={sessions}
+          board={board}
+          onChange={noop}
+          onCreateNode={onCreateNode}
+          onModalNodeChange={onModalNodeChange}
+        />
+      )
+    })
+
+    const terminalsCol = host.querySelector('.kanban-col[aria-label="Terminals"]')!
+    expect([...terminalsCol.querySelectorAll('.kanban-card')].map((el) => el.getAttribute('data-node-id'))).toEqual([
+      'plain-user',
+      'plain-agent'
+    ])
+    // Non-terminal notes still stay off the Lanes board.
+    expect(host.querySelector('[data-node-id="sticky-note"]')).toBeNull()
+    // Plain terminals do not pollute the Model filter with an "Unknown model" option.
+    const modelOptions = [...host.querySelectorAll<HTMLOptionElement>('select[aria-label="Model"] option')].map(
+      (opt) => opt.value
+    )
+    expect(modelOptions).not.toContain('unknown')
+
+    // Clicking + New terminal opens its modal immediately while keeping it visible in Terminals.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.kanban-header__new-terminal')!.click()
+    })
+    expect(onCreateNode).toHaveBeenCalledWith({ kind: 'terminal' }, null)
+    expect(onModalNodeChange).toHaveBeenLastCalledWith('plain-user')
+
+    // Origin filter includes manually opened plain terminals under Typed by me and agent-opened under Agent-started.
+    pickOrigin('Typed by me')
+    expect([...host.querySelectorAll('.kanban-col[aria-label="Terminals"] .kanban-card')].map((el) => el.getAttribute('data-node-id'))).toEqual(['plain-user'])
+    pickOrigin('Agent-started')
+    expect([...host.querySelectorAll('.kanban-col[aria-label="Terminals"] .kanban-card')].map((el) => el.getAttribute('data-node-id'))).toEqual(['plain-agent'])
+    pickOrigin('All')
+
+    // Lights view groups plain terminals into a Terminals district with Plain terminal summary.
+    pickLaneView('Lights')
+    const lightBtn = [...host.querySelectorAll<HTMLButtonElement>('.lane-lights__node')].find(
+      (el) => el.textContent === 'plain-user'
+    )!
+    expect(lightBtn.closest('.lane-lights__district')?.getAttribute('aria-label')).toBe('Terminals')
+    act(() => lightBtn.click())
+    expect(host.querySelector('.lane-lights__detail')?.textContent).toContain('Plain terminal')
+
+    // When an agent starts inside a plain terminal, it promotes out of Terminals to Working.
+    pickLaneView('Columns')
+    act(() => {
+      useAgentStatus.setState({
+        byId: { 'plain-user': { agentId: 'claude', state: 'working', stateAt: Date.now(), unread: false } }
+      })
+    })
+    expect(host.querySelector('[data-node-id="plain-user"]')?.closest('.kanban-col')?.getAttribute('aria-label')).toBe('Working')
+    expect([...host.querySelectorAll('.kanban-col[aria-label="Terminals"] .kanban-card')].map((el) => el.getAttribute('data-node-id'))).toEqual(['plain-agent'])
+  } finally {
+    act(() => {
+      useExternalBoard.setState(previousBoard)
+      useProjects.setState({ activeProjectId: previousProject })
+      useViewMode.setState({ laneOriginByProject: previousOrigin })
+      useAgentStatus.setState({ byId: {}, lastSeenById: {}, lastUserInputById: {} })
+    })
+  }
+})
+
+it('opens the modal immediately when creating a plain terminal from board column or Agents & more menus', () => {
+  const project = 'kanban-create-terminal-modal-test'
+  const previousBoard = useExternalBoard.getState()
+  const previousProject = useProjects.getState().activeProjectId
+  const board: ProjectKanban = { columns: [{ id: 'todo', title: 'To Do', color: '#fff' }], assignments: [] }
+  const sessions: KanbanSession[] = [{ ...session('created-term'), kind: 'terminal' }]
+  const onModalNodeChange = vi.fn()
+  const onCreateNode = vi.fn(() => 'created-term')
+  try {
+    act(() => {
+      useProjects.setState({ activeProjectId: project })
+      useExternalBoard.setState({ project, url: null, available: false, laneStatusConfigured: false, laneStatus: undefined })
+      root.render(
+        <KanbanView
+          {...props}
+          sessions={sessions}
+          board={board}
+          onChange={noop}
+          onCreateNode={onCreateNode}
+          onModalNodeChange={onModalNodeChange}
+        />
+      )
+    })
+
+    // Open column "+ New session" menu and choose Terminal.
+    act(() => {
+      host.querySelector<HTMLButtonElement>('.kanban-col__new')!.click()
+    })
+    const terminalOption = [...host.querySelectorAll<HTMLButtonElement>('.kanban-col__newmenu button')].find(
+      (btn) => btn.textContent?.trim() === 'Terminal'
+    )!
+    act(() => terminalOption.click())
+    expect(onCreateNode).toHaveBeenCalledWith({ kind: 'terminal' }, null)
+    expect(onModalNodeChange).toHaveBeenLastCalledWith('created-term')
+  } finally {
+    act(() => {
+      useExternalBoard.setState(previousBoard)
+      useProjects.setState({ activeProjectId: previousProject })
     })
   }
 })

@@ -27,6 +27,7 @@ import { taskBoardMatrix } from '../../lib/taskBoardColumns'
 import {
   LIVE_LANE_SUMMARY,
   NO_REASON,
+  PLAIN_TERMINAL_SUMMARY,
   laneBoardColumns,
   laneCardSummary,
   liveLane,
@@ -294,16 +295,20 @@ export const KanbanView = memo(function KanbanView({
     : (preferredColumns !== 'lanes' && (reading || showTaskModes) && source !== 'github' ? preferredColumns : 'canvas')
   const taskMode = columnMode === 'workflow' || columnMode === 'stage' ? columnMode : null
   const laneRecordedAt = laneMode && laneStatus ? new Date(laneStatus.collected_at) : undefined
-  // An agent's card the recorder does not list still belongs on this board: it goes by the status
-  // its own badge shows. The selector returns one short word per such card and is compared
-  // shallowly, so the board re-renders when a card changes lane, not on every hook event.
+  // Unlisted terminals still belong on this board: agent sessions go by their live badge status,
+  // and plain non-agentic shells go to Terminals so they never disappear behind the overlay.
+  // The selector returns one short word per such card and is compared shallowly, so the board
+  // re-renders when a card changes lane, not on every hook event.
   const liveLanes = useAgentStatus(useShallow((s): Record<string, LiveLane> => {
     const lanes: Record<string, LiveLane> = {}
     if (!laneMode) return lanes
     for (const session of sessions) {
       if (session.kind !== 'terminal' || laneRows.has(session.id)) continue
       const status = s.byId[session.id]
-      if (!session.agentId && !status?.agentId && !status?.antigravity?.active) continue
+      if (!session.agentId && !status?.agentId && !status?.antigravity?.active) {
+        lanes[session.id] = 'terminals'
+        continue
+      }
       const canonical = s.canonicalById[session.id]
       lanes[session.id] = canonical && hasBackgroundShells(canonical)
         ? 'idle'
@@ -349,7 +354,7 @@ export const KanbanView = memo(function KanbanView({
     const choices = new Set<string>()
     let hasUnknown = false
     if (laneMode) for (const session of sessions) {
-      if (!laneRows.has(session.id) && !Object.hasOwn(liveLanes, session.id)) continue
+      if (!laneRows.has(session.id) && (!Object.hasOwn(liveLanes, session.id) || liveLanes[session.id] === 'terminals')) continue
       const model = antigravityModels[session.id] || formatModelLabel(
         (contextModels[session.id] || laneRows.get(session.id)?.model || session.agentModel || '').trim() || null
       )
@@ -712,6 +717,15 @@ export const KanbanView = memo(function KanbanView({
     (id: string, x: number, y: number) => setCardMenu({ nodeId: id, x, y }),
     []
   )
+  // Creating a plain terminal from any board menu or header button opens its modal immediately.
+  const handleCreateNode = useCallback(
+    (choice: KanbanCreateChoice, columnId: string | null) => {
+      const id = onCreateNode(choice, columnId)
+      if (id && choice.kind === 'terminal') setModalNodeId(id)
+    },
+    [onCreateNode]
+  )
+
   const handleRenameColumn = useCallback(
     (columnId: string, t: string) => commit(renameColumn(board, columnId, t)),
     [board, commit]
@@ -797,7 +811,7 @@ export const KanbanView = memo(function KanbanView({
               : canonicalById[s.id]?.turn.lastReplyPreview
                 ? canonicalById[s.id].turn.lastReplyPreview
                 : Object.hasOwn(liveLanes, s.id)
-                  ? LIVE_LANE_SUMMARY
+                  ? (liveLanes[s.id] === 'terminals' ? PLAIN_TERMINAL_SUMMARY : LIVE_LANE_SUMMARY)
                   : undefined}
         laneModel={laneModels.labels.get(s.id)}
         laneUnseen={canonicalById[s.id]
@@ -966,8 +980,7 @@ export const KanbanView = memo(function KanbanView({
           }}>+ New group</button>
         )}
         <button type="button" className="kanban-header__new-terminal" onClick={() => {
-          const id = onCreateNode({ kind: 'terminal' }, null)
-          if (id) setModalNodeId(id)
+          handleCreateNode({ kind: 'terminal' }, null)
         }}>+ New terminal</button>
         {featured && sourceVisible(source, 'sessions') && (
           <button type="button" className="kanban-featured" disabled={!featuredCard}
@@ -992,7 +1005,7 @@ export const KanbanView = memo(function KanbanView({
             }))}
             onClose={() => setBackgroundMenu(null)} />}
         </>}
-        {!laneMode && <NewSessionMenu columnId={null} createOptions={createOptions} onCreate={onCreateNode} label="Agents & more" />}
+        {!laneMode && <NewSessionMenu columnId={null} createOptions={createOptions} onCreate={handleCreateNode} label="Agents & more" />}
         {!laneMode && workflowBoard && <a className="kanban-github-status" href={workBoardHome ?? workflowBoard} target="_blank" rel="noreferrer">
           {workBoardHome ? 'Work Board' : 'Workflow board'} ↗
         </a>}
@@ -1154,7 +1167,7 @@ export const KanbanView = memo(function KanbanView({
               column={null}
               lanes={lanesFor(null)}
               createOptions={createOptions}
-              onCreate={onCreateNode}
+              onCreate={handleCreateNode}
               onDragEnd={handleDragEnd}
               onDropOnColumn={dropOnColumn}
             />
@@ -1167,7 +1180,7 @@ export const KanbanView = memo(function KanbanView({
                 onRecolor={handleRecolorColumn}
                 onDelete={handleDeleteColumn}
                 createOptions={createOptions}
-                onCreate={onCreateNode}
+                onCreate={handleCreateNode}
                 onColumnDragStart={handleColumnDragStart}
                 onDragEnd={handleDragEnd}
                 onDropOnColumn={dropOnColumn}

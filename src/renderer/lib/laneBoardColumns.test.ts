@@ -1,8 +1,16 @@
 import { expect, it } from 'vitest'
 import type { LaneStatusRow } from '@shared/external-task-board'
-import { LIVE_LANE_SUMMARY, NO_REASON, laneBoardColumns, laneCardSummary, liveLane, stabilizeLaneColumns } from './laneBoardColumns'
+import {
+  LIVE_LANE_SUMMARY,
+  NO_REASON,
+  PLAIN_TERMINAL_SUMMARY,
+  laneBoardColumns,
+  laneCardSummary,
+  liveLane,
+  stabilizeLaneColumns
+} from './laneBoardColumns'
 
-it('puts every lane in one of eight fixed columns and gives no column to a card that is not a lane', () => {
+it('puts every lane and plain terminal in nine fixed columns and gives no column to non-terminal cards', () => {
   const rows: LaneStatusRow[] = [
     { node: 'working', state: 'working' },
     { node: 'flagged', state: 'waiting', needs_person: true, waiting_on: 'a queue' },
@@ -36,7 +44,7 @@ it('puts every lane in one of eight fixed columns and gives no column to a card 
   ]
   const byNode = new Map(rows.map(row => [row.node, row]))
   const cards = rows.map(row => ({ id: row.node }))
-  // The recorder lists none of these five. Three are agents this app can see for itself; two are not lanes.
+  // The recorder lists none of these five. Three are agents, one is a plain shell, and one is a note.
   const unlisted = [
     { id: 'agent-busy' },
     { id: 'agent-asking' },
@@ -47,10 +55,15 @@ it('puts every lane in one of eight fixed columns and gives no column to a card 
   const { columns, notLanes, noReason } = laneBoardColumns(
     [...cards, ...unlisted],
     byNode,
-    { 'agent-busy': 'working', 'agent-asking': 'needs-you', 'agent-unread-idle': 'idle' },
+    {
+      'agent-busy': 'working',
+      'agent-asking': 'needs-you',
+      'agent-unread-idle': 'idle',
+      'plain-terminal': 'terminals'
+    },
     new Set(['agent-unread-idle'])
   )
-  expect(notLanes).toBe(2)
+  expect(notLanes).toBe(1)
   expect(columns.map(({ title, cards }) => [title, cards.map(card => card.id)])).toEqual([
     ['Working', ['unseen-working', 'working', 'agent-busy']],
     ['Needs you', ['unseen-needs-you', 'flagged', 'agent-asking']],
@@ -59,15 +72,29 @@ it('puts every lane in one of eight fixed columns and gives no column to a card 
     ['Waiting', ['prompt', 'ask', 'prefix', 'denied', 'truthy', 'background', 'between']],
     ['Parked', ['stopped', 'parked', 'done', 'review', 'claimed']],
     ['Replaced', ['unseen-handed', 'handed']],
-    ['Stopped', ['error', 'idle', 'said-unknown', 'method', 'unknown']]
+    ['Stopped', ['error', 'idle', 'said-unknown', 'method', 'unknown']],
+    ['Terminals', ['plain-terminal']]
   ])
-  // Stopped says how many of its cards have no reason. A reason it does not know is still a reason.
+  // Stopped says how many of its cards have no reason. A plain terminal or unlisted agent is not one.
   expect(noReason).toBe(3)
   // A row beats what this app sees, and a name that is also an object method is not a lane.
   expect(laneBoardColumns([{ id: 'idle' }, { id: 'toString' }], byNode, { idle: 'working' })).toMatchObject({ notLanes: 1 })
   expect(laneBoardColumns([{ id: 'idle' }], byNode, { idle: 'working' }).columns[7].cards).toEqual([{ id: 'idle' }])
   expect(laneBoardColumns([], byNode)).toMatchObject({ notLanes: 0, noReason: 0 })
-  expect(laneBoardColumns([], byNode).columns).toHaveLength(8)
+  expect(laneBoardColumns([], byNode).columns).toHaveLength(9)
+  expect(PLAIN_TERMINAL_SUMMARY).toBe('Plain terminal')
+})
+
+it('promotes a plain terminal out of Terminals immediately when an agent starts inside it', () => {
+  const cards = [{ id: 'shell-1' }, { id: 'shell-2' }]
+  const initial = laneBoardColumns(cards, new Map(), { 'shell-1': 'terminals', 'shell-2': 'terminals' })
+  const snap1 = stabilizeLaneColumns(initial.columns, new Map(), new Set())
+  expect(snap1.columns.find(c => c.id === 'terminals')!.cards.map(c => c.id)).toEqual(['shell-1', 'shell-2'])
+
+  const promoted = laneBoardColumns(cards, new Map(), { 'shell-1': 'working', 'shell-2': 'terminals' })
+  const snap2 = stabilizeLaneColumns(promoted.columns, snap1.nextPins, new Set())
+  expect(snap2.columns.find(c => c.id === 'working')!.cards.map(c => c.id)).toEqual(['shell-1'])
+  expect(snap2.columns.find(c => c.id === 'terminals')!.cards.map(c => c.id)).toEqual(['shell-2'])
 })
 
 it('autosorts every column with unread/unseen first and freshest turn_ended_at descending', () => {
